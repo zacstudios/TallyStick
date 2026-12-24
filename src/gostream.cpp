@@ -105,7 +105,11 @@ void GoStream::pollSlow() {
 void GoStream::loop() {
   if (!up_) return;
   uint32_t now = millis();
-  if (!c_.connected()) { stop(); return; }
+  if (!c_.connected()) {
+    Serial.printf("[osee] lost: connection closed, quiet for %lu ms\n", now - lastRx_);
+    stop();
+    return;
+  }
 
   if (now - lastFast_ >= (eco_ ? 700 : 400)) {
     lastFast_ = now;
@@ -137,7 +141,10 @@ void GoStream::loop() {
     if (p) { memmove(rx_, rx_ + p, len_ - p); len_ -= p; }
   }
   // Silence means the tally can't be trusted any more.
-  if (millis() - lastRx_ > 2500) stop();
+  if (millis() - lastRx_ > 2500) {
+    Serial.println("[osee] lost: no reply for 2.5 s");
+    stop();
+  }
 }
 
 void GoStream::handle(const uint8_t* p, size_t n) {
@@ -179,6 +186,20 @@ void GoStream::handle(const uint8_t* p, size_t n) {
   }
   if (!toInt(v0, x)) return;
 
+#ifdef TEST_GAPS
+  if (is("pgmIndex")) {
+    static uint32_t last = 0, worst = 0, from = 0, n = 0;
+    uint32_t t = millis();
+    if (last && t - last > worst) worst = t - last;
+    last = t;
+    n++;
+    if (t - from > 2000) {
+      Serial.printf("[gap] %lu worst %lu ms, %lu readings, heap %u largest %u, least ever %u\n", t, worst, n, heap_caps_get_free_size(MALLOC_CAP_8BIT), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
+      from = t;
+      worst = n = 0;
+    }
+  }
+#endif
   if (is("pgmIndex")) { pgm_ = x; return; }
   if (is("pvwIndex")) { pvw_ = x; return; }
   if (is("transitionStatus") || (is("autoTransition") && legacy_)) { trans_ = x == 1; return; }

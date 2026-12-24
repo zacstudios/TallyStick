@@ -12,6 +12,9 @@ struct Info {
 };
 void begin(const char* currentVersion);
 void check();    // ask GitHub for the newest version
+#ifdef TEST_GAPS
+extern int testMode, testRest;
+#endif
 void install();  // download the version found by check(); ends in Ready or Failed
 Info info();
 bool busy();

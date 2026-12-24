@@ -59,17 +59,18 @@ Open the IP address shown at the bottom left of the screen. There is no password
 - **Flash this light:** shows which stick you are setting up
 - Screen name, brightness, dim in standby, LED, upside-down mounting, power saving
 - **Check for updates:** looks at this project's GitHub page. The stick also looks once after starting and once a day.
-  Nothing installs until you press Install and then the front button. Tally can drop out for about 15 seconds during the
-  download, so update between shows. The stick waits until its camera is off air before restarting.
+  Nothing installs until you press Install and then the front button. Tally keeps running during the download, which
+  takes under a minute. The stick waits until its camera is off air before restarting.
 
 ## Develop
 
     python3 tools/fake_osee.py                      # simulated switcher
     pio run -e test_listen -t upload                # bench build: approves updates and sharing by itself
     python3 tools/fake_osee.py --connect STICK_IP   # drive a bench build
+    pio run -e test_update -t upload                # bench build: logs tally gaps and memory during an update
     tools/release.sh                                # build and publish a release
 
-Never put the `test_listen` build on a light you use.
+Never put a `test_` build on a light you use.
 
 Uploads run at 115200 baud because one of the test sticks fails above that.
 

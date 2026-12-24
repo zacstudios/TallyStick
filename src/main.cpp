@@ -14,7 +14,7 @@
 #include "share.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.2.2"
+#define FW_VERSION "1.2.3"
 #endif
 
 struct Config {
@@ -404,7 +404,7 @@ void restartSoon() {
 void handleArm() {
   if (!allowed()) return;
   if (readStatus().tally == Tally::Live) { web.send(409, "text/plain", "This camera is live. Update when it's off air."); return; }
-#ifdef TEST_LISTEN
+#ifdef TEST_APPROVE
   ota = Ota::Ok;
 #else
   ota = Ota::Wait;
@@ -662,6 +662,7 @@ void runPortal(const String& ap) {
 void startWifi(bool forcePortal) {
   uint8_t m[6];
   WiFi.mode(WIFI_STA);
+  esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);  // remembered by the chip, so always set
   WiFi.macAddress(m);
   char id[5];
   snprintf(id, sizeof(id), "%02x%02x", m[4], m[5]);
@@ -715,6 +716,11 @@ void startWifi(bool forcePortal) {
   rememberNetwork();
   WiFi.setAutoReconnect(true);
   WiFi.setSleep(WIFI_PS_NONE);  // keeps tally delay low
+#ifdef TEST_GAPS
+  wifi_ap_record_t ap;
+  esp_wifi_sta_get_ap_info(&ap);
+  Serial.printf("[wifi] 11n %d\n", ap.phy_11n);
+#endif
   Serial.printf("[wifi] connected to %s, %s  http://%s.local  gateway %s  bssid %s  %d dBm\n", WiFi.SSID().c_str(),
                 WiFi.localIP().toString().c_str(), host.c_str(), WiFi.gatewayIP().toString().c_str(), WiFi.BSSIDstr().c_str(), WiFi.RSSI());
 }
@@ -723,14 +729,14 @@ void setup() {
   auto c = M5.config();
   c.serial_baudrate = 115200;
   M5.begin(c);
-  setCpuFrequencyMhz(80);  // plenty for this; set once, because changing it later drops WiFi
+  setCpuFrequencyMhz(80);  // plenty for this; the updater uses 160 while it works
   M5.Display.setRotation(1);
   auto bd = M5.getBoard();
   ledHigh = bd == m5::board_t::board_M5StickCPlus2;
   if (ledHigh) LED_PIN = 19;
   hasLed = ledHigh || bd == m5::board_t::board_M5StickC || bd == m5::board_t::board_M5StickCPlus;
   if (hasLed) { pinMode(LED_PIN, OUTPUT); setLed(false); }
-  cv.setColorDepth(16);
+  cv.setColorDepth(8);  // half the memory of 16; updates need every bit of it
   cv.createSprite(M5.Display.width(), M5.Display.height());
   Serial.printf("\n[tally] board %d, screen %dx%d\n", (int)M5.getBoard(), cv.width(), cv.height());
 
@@ -775,6 +781,9 @@ void setup() {
   web.on("/api/reconnect", HTTP_POST, []() { if (!allowed()) return; reconnect = true; web.send(200, "text/plain", "ok"); });
   web.on("/api/restart", HTTP_POST, []() { if (!allowed()) return; web.send(200, "text/plain", "ok"); restartSoon(); });
   web.on("/api/arm", HTTP_POST, handleArm);
+#ifdef TEST_GAPS
+  web.on("/api/mode", HTTP_POST, []() { updater::testMode = web.arg("m").toInt(); updater::testRest = web.arg("r").toInt(); web.send(200, "text/plain", "ok"); });
+#endif
   web.on("/api/share", HTTP_POST, []() { if (!allowed()) return; share::offer(cfg.cam); web.send(200, "text/plain", "ok"); });
   web.on("/api/unshare", HTTP_POST, []() { if (!allowed()) return; share::stop(); web.send(200, "text/plain", "ok"); });
   web.on("/api/setup", HTTP_POST, []() {
@@ -796,6 +805,12 @@ void setup() {
 }
 
 void loop() {
+#ifdef TEST_GAPS
+  static uint32_t lt = 0, lw = 0, lp = 0;
+  if (lt && millis() - lt > lw) lw = millis() - lt;
+  lt = millis();
+  if (lt - lp > 2000) { if (lw > 150) Serial.printf("[screen] worst wait %lu ms\n", lw); lp = lt; lw = 0; }
+#endif
   static uint32_t lastDraw = 0;
   static Status prev;
   M5.update();
@@ -820,7 +835,7 @@ void loop() {
     redraw = true;
   }
   bool confirming = share::state() == share::State::Confirm;
-#ifdef TEST_LISTEN
+#ifdef TEST_APPROVE
   if (confirming) { delay(2000); share::approve(); }
 #endif
 
