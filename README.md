@@ -59,8 +59,8 @@ Open the IP address shown at the bottom left of the screen. There is no password
 - **Flash this light:** shows which stick you are setting up
 - Screen name, brightness, dim in standby, LED, upside-down mounting, power saving
 - **Check for updates:** looks at this project's GitHub page. The stick also looks once after starting and once a day.
-  Nothing installs until you press Install and then the front button. Tally keeps running during the download, and the
-  stick waits until its camera is off air before restarting.
+  Nothing installs until you press Install and then the front button. Tally can drop out for about 15 seconds during the
+  download, so update between shows. The stick waits until its camera is off air before restarting.
 
 ## Develop
 
