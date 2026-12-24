@@ -112,3 +112,17 @@ $('f').onclick=function(){var e=document.documentElement;if(document.fullscreenE
 (function loop(){var ac=new AbortController(),k=setTimeout(function(){ac.abort()},2000);fetch('/api/state',{cache:'no-store',signal:ac.signal}).then(function(r){return r.json()}).then(function(s){last=Date.now();
 if(!(c>0&&c<9))c=s.cam;var x=s.link=='up'?s.cams[c-1]:'';draw(x=='unknown'?'':x,{live:'LIVE',preview:'PREVIEW',off:'STANDBY'}[x]||'NO SWITCHER')}).catch(function(){if(Date.now()-last>2500)draw('','NO CONNECTION')}).then(function(){clearTimeout(k);setTimeout(loop,400)})})();
 </script></html>)~";
+
+// Reads a WiFi QR code from a picture and fills in the join form. Nothing leaves the phone until Join.
+static const char QR_PAGE_JS[] PROGMEM = R"~(
+g('q').onclick=function(){g('f').click()};
+function lib(){return window.jsQR?Promise.resolve():new Promise(function(y,n){var e=document.createElement('script');e.src='/qr.js';e.onload=y;e.onerror=function(){n(Error('Could not load the QR reader. Try again.'))};document.head.appendChild(e)})}
+function pic(f){return new Promise(function(y,n){var i=new Image();i.onload=function(){y(i)};i.onerror=function(){n(Error('That file is not a picture this phone can open.'))};i.src=URL.createObjectURL(f)})}
+function wifi(t){if(!/^WIFI:/i.test(t))return null;var o={},k='',v='',inv=false;t=t.slice(5);for(var i=0;i<t.length;i++){var c=t[i];if(c=='\\'&&i+1<t.length){c=t[++i];if(inv)v+=c;else k+=c}else if(!inv&&c==':')inv=true;else if(c==';'){if(k)o[k.toUpperCase()]=v;k=v='';inv=false}else if(inv)v+=c;else k+=c}if(k&&inv)o[k.toUpperCase()]=v;return o.S?o:null}
+function read(i){var best=null;[900,500,1500].some(function(m){var r=Math.min(1,m/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=Math.round(i.width*r);c.height=Math.round(i.height*r);var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(i,0,0,c.width,c.height);var d=x.getImageData(0,0,c.width,c.height),q=jsQR(d.data,c.width,c.height);if(q&&q.data)best=q.data;return best});return best}
+g('f').onchange=function(){var f=this.files[0];if(!f)return;g('m').className='';g('m').textContent='Reading...';
+lib().then(function(){return pic(f)}).then(function(i){var t=read(i);if(!t)throw Error('No QR code found. Try a clearer or closer picture.');var w=wifi(t);if(!w)throw Error('That QR code is not for WiFi.');
+var n=[].filter.call(document.querySelectorAll('.n'),function(e){return e.dataset.s==w.S})[0],o=!w.P||/^nopass$/i.test(w.T||'');
+g('s').value=w.S;g('t').textContent=w.S;g('w').hidden=o;g('p').required=!o;g('p').minLength=o?0:8;g('p').value=o?'':w.P;g('a').hidden=g('c').hidden=true;g('b').hidden=false;
+g('m').textContent='';g('x').hidden=!!n}).catch(function(e){g('m').className='bad';g('m').textContent=e.message});this.value=''};
+)~";

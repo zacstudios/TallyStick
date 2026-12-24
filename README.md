@@ -41,6 +41,8 @@ Only 2.4 GHz WiFi works.
 - **First stick:** scan the QR code on its screen with a phone, tap your network and type the password.
 - **More sticks:** on a working stick's web page press **Share WiFi**, then turn on the new stick. If both show the
   same 4-digit code, press the front button on the working one. The new stick takes the next camera number.
+- **No typing:** on the WiFi page, choose a screenshot or photo of your network's WiFi QR code and it fills in the
+  name and password. If your phone's WiFi pop-up won't open photos, open `192.168.4.1` in its browser instead.
 - **Change later:** web page, **Change WiFi**. Or hold the side button for 3 seconds. The last 4 networks are remembered.
 
 ## Buttons
@@ -56,7 +58,7 @@ Open the IP address shown at the bottom left of the screen. There is no password
 - **Use phone as tally:** `/tally?cam=3` turns a phone into a tally light
 - **Flash this light:** shows which stick you are setting up
 - Screen name, brightness, dim in standby, LED, upside-down mounting, power saving
-- **Check for updates:** looks at this repository's releases. The stick also looks once after starting and once a day.
+- **Check for updates:** looks at this project's GitHub page. The stick also looks once after starting and once a day.
   Nothing installs until you press Install and then the front button. Tally keeps running during the download, and the
   stick waits until its camera is off air before restarting.
 
@@ -75,4 +77,5 @@ Uploads run at 115200 baud because one of the test sticks fails above that.
 
 Protocol details came from the [Bitfocus Companion GoStream module](https://github.com/bitfocus/companion-module-osee-gostream-series)
 and [vortecguy/gostream-duet-controller](https://github.com/vortecguy/gostream-duet-controller).
+WiFi QR codes are read with [jsQR](https://github.com/cozmo/jsQR) (Apache 2.0).
 Not affiliated with OSEE or M5Stack.

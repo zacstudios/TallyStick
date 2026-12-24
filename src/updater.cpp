@@ -8,7 +8,8 @@
 #include "roots.h"
 
 // latest.json: {"version":"1.2.0","size":123,"sha256":"..."}
-static const char* BASE = "https://github.com/zacstudios/TallyStick/releases/latest/download/";
+// GitHub Pages: one fast connection. Release downloads need three slow ones, and often time out.
+static const char* BASE = "https://zacstudios.github.io/TallyStick/";
 
 namespace updater {
 static Info st;
@@ -43,7 +44,7 @@ static bool newer(const char* a, const char* b) {  // a > b
   return false;
 }
 
-// GitHub redirects twice, to another server. Each hop gets fresh objects, because there isn't
+// If there is ever a redirect, each hop gets fresh objects, because there isn't
 // enough unbroken memory for a second secure connection while anything of the first remains.
 struct Conn { WiFiClientSecure c; HTTPClient h; };  // c must outlive h
 static char url[2048];
@@ -76,7 +77,12 @@ static std::unique_ptr<Conn> open(const char* file, int& code) {
 static void doCheck() {
   set(State::Checking);
   int code;
-  auto n = open("latest.json", code);
+  std::unique_ptr<Conn> n;
+  for (int i = 0; i < 3 && !n; i++) {
+    if (i) vTaskDelay(pdMS_TO_TICKS(3000));
+    n = open("latest.json", code);
+    if (code == 404) break;
+  }
   if (!n) {
     Serial.printf("[update] check failed: %d, free heap %u, largest %u\n", code, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
     set(State::Failed, code == 404 ? "No release found" : "Couldn't reach GitHub");

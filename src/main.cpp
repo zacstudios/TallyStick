@@ -14,7 +14,7 @@
 #include "share.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.2.1"
+#define FW_VERSION "1.2.2"
 #endif
 
 struct Config {
@@ -464,6 +464,14 @@ String esc(const String& in) {  // network names come from strangers' routers
   }
   return o;
 }
+extern const uint8_t QRJS[] asm("_binary_data_jsqr_js_gz_start");
+extern const uint8_t QRJS_END[] asm("_binary_data_jsqr_js_gz_end");
+void handleQrJs() {
+  web.sendHeader("Content-Encoding", "gzip");
+  web.sendHeader("Cache-Control", "max-age=86400");
+  web.send_P(200, "text/javascript", (const char*)QRJS, QRJS_END - QRJS);
+}
+
 // The one WiFi page, used both on the network and in setup mode.
 bool inPortal = false;
 String netList;
@@ -491,16 +499,22 @@ void handleWifi() {
   h += F("<section id=a><h2>Tap your network</h2>");
   h += netList.length() ? netList : String("<p>No networks found.</p>");
   h += F("<p><a href='/wifi?again=1'>Scan again</a></p></section>"
-    "<form id=b method=post action=/wifi hidden><section><h2 id=t></h2><input type=hidden name=s id=s>"
+    "<section id=c><h2>Or use a WiFi QR code</h2><p class=mut>Fills in the name and password. Choose a screenshot of your network's QR code, or take a photo of one.</p>"
+    "<input type=file id=f accept='image/*' hidden><button type=button id=q>Choose QR picture</button><p id=m role=status></p>"
+    "<details><summary>Where is my QR code?</summary><p class=mut>iPhone: Passwords app, Wi-Fi, your network, Show Network QR Code. "
+    "Android: WiFi settings, your network, Share. Take a screenshot, then come back here.</p></details></section>"
+    "<form id=b method=post action=/wifi hidden><section><h2 id=t></h2><p id=x class=bad hidden>This light can't see that network right now. It may be out of range, or 5 GHz only.</p><input type=hidden name=s id=s>"
     "<div id=w><input type=password name=p id=p maxlength=63 placeholder=Password autocomplete=off autocapitalize=off autocorrect=off>"
     "<label class=c><input type=checkbox id=v>Show password</label></div>"
     "<button class=go>Join</button><button type=button id=k>Back</button></section></form>");
   if (!inPortal) h += F("<p><a href=/>Back to settings</a></p>");
   h += F("</main><script>"
     "var g=function(i){return document.getElementById(i)};document.querySelectorAll('.n').forEach(function(e){e.onclick=function(){"
-    "g('s').value=e.dataset.s;g('t').textContent=e.dataset.s;var o=e.dataset.o=='1';g('w').hidden=o;g('p').required=!o;g('p').minLength=o?0:8;g('p').value='';"
-    "g('a').hidden=true;g('b').hidden=false;if(!o)g('p').focus()}});"
-    "g('v').onchange=function(){g('p').type=this.checked?'text':'password'};g('k').onclick=function(){g('b').hidden=true;g('a').hidden=false}</script>");
+    "g('x').hidden=true;g('s').value=e.dataset.s;g('t').textContent=e.dataset.s;var o=e.dataset.o=='1';g('w').hidden=o;g('p').required=!o;g('p').minLength=o?0:8;g('p').value='';"
+    "g('a').hidden=g('c').hidden=true;g('b').hidden=false;if(!o)g('p').focus()}});"
+    "g('v').onchange=function(){g('p').type=this.checked?'text':'password'};g('k').onclick=function(){g('b').hidden=true;g('a').hidden=g('c').hidden=false};");
+  h += FPSTR(QR_PAGE_JS);
+  h += F("</script>");
   web.send(200, "text/html", h);
 }
 void handleJoin() {
@@ -591,6 +605,7 @@ void runPortal(const String& ap) {
   dns.start(53, "*", WiFi.softAPIP());
   web.on("/", HTTP_GET, handleWifi);
   web.on("/wifi", HTTP_GET, handleWifi);
+  web.on("/qr.js", HTTP_GET, handleQrJs);
   web.on("/wifi", HTTP_POST, handleJoin);
   web.onNotFound([]() {  // makes phones pop the page up
     web.sendHeader("Location", "http://192.168.4.1/");
@@ -772,6 +787,7 @@ void setup() {
   web.on("/api/check", HTTP_POST, []() { if (!allowed()) return; updater::check(); web.send(200, "text/plain", "ok"); });
   web.on("/api/update", HTTP_POST, handleUpdateDone, handleUpload);
   web.on("/wifi", HTTP_GET, handleWifi);
+  web.on("/qr.js", HTTP_GET, handleQrJs);
   web.on("/wifi", HTTP_POST, handleJoin);
   web.on("/debug", HTTP_GET, handleDebug);
   web.begin();

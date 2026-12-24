@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the firmware and publishes it as a GitHub release the sticks can find,
-# then updates the browser installer (the gh-pages branch).
+# then updates the gh-pages branch: the browser installer, and the files sticks update from.
 set -eu
 cd "$(dirname "$0")/.."
 V=$(sed -n 's/^#define FW_VERSION "\(.*\)"/\1/p' src/main.cpp)
@@ -17,7 +17,7 @@ gh release create "v$V" "$D/firmware.bin" "$D/latest.json" --repo zacstudios/Tal
 # Installer: separate parts, so reinstalling keeps the stick's saved settings.
 W=$(mktemp -d)
 B=.pio/build/m5stickc
-cp site/index.html "$W/"
+cp site/index.html "$D/latest.json" "$W/"
 cp "$B/bootloader.bin" "$B/partitions.bin" "$D/firmware.bin" "$W/"
 cp "$(find "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions" -name boot_app0.bin | head -1)" "$W/"
 touch "$W/.nojekyll"
