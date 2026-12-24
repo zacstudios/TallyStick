@@ -47,7 +47,7 @@ Only 2.4 GHz WiFi works.
 
 ## Buttons
 
-- **Front (M5):** hold to choose the camera, then tap for the next number. Saves after 3 seconds.
+- **Front (M5):** hold to choose the camera, then tap for the next number. Saves after 3 seconds. When a message is showing, tap to mark it as seen.
 - **Side:** tap for brightness. Hold 3 seconds for WiFi setup.
 
 ## Web page
@@ -57,7 +57,9 @@ Open the IP address shown at the bottom left of the screen. There is no password
 - All 8 cameras live, and tap to choose this light's camera
 - **All lights:** `/all` shows every TallyStick on this WiFi, with its camera, tally, battery and signal, and can
   change its camera. **Update all** makes every stick check for a new version and ask on its own screen: front
-  button for yes, side button for not now. Works from any stick. Networks that keep devices apart (guest WiFi) hide the others
+  button for yes, side button for not now. Works from any stick.
+  **Message to operators** puts a short text on one stick or all of them. It fills the screen in standby and only uses a
+  strip at the bottom on LIVE and PREVIEW. Networks that keep devices apart (guest WiFi) hide the others
 - **Use phone as tally:** `/tally?cam=3` turns a phone into a tally light
 - **Flash this light:** shows which stick you are setting up
 - Screen name, brightness, dim in standby, LED, upside-down mounting, power saving

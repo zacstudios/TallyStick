@@ -9,11 +9,13 @@ static int count = 0, fd = -1;
 
 #pragma pack(push, 1)
 struct Cmd { char magic[4]; uint16_t id; uint8_t what, val; };  // TSC1 asks, TSA1 confirms
+struct Msg { Cmd c; char text[TEXT]; };                      // a MESSAGE carries text
 #pragma pack(pop)
+static_assert(sizeof(Msg) < sizeof(Info), "told apart by size, and must fit the receive buffer");
 constexpr int OUT = MAX + 4;
-struct Out { Cmd c; uint32_t ip, at; uint8_t left; };
+struct Out { Msg m; uint32_t ip, at; uint8_t left; };
 static Out out[OUT] = {};
-static Cmd in;
+static Msg in;
 static bool inNew = false;
 static uint16_t doneId = 0;
 static uint32_t doneIp = 0;
@@ -74,7 +76,7 @@ void loop(const Info& me) {
     open();
     if (fd < 0) return;
   }
-  bool changed = me.cam != sent.cam || me.tally != sent.tally || me.link != sent.link || me.flags != sent.flags || strcmp(me.name, sent.name);
+  bool changed = me.cam != sent.cam || me.tally != sent.tally || me.link != sent.link || me.flags != sent.flags || me.can != sent.can || strcmp(me.name, sent.name);
   uint32_t since = millis() - last;
   if (!last || since > 1500 || (changed && since > 50)) {
     last = millis() | 1;
@@ -85,7 +87,7 @@ void loop(const Info& me) {
     if (!o.left || (o.at && millis() - o.at < 150)) continue;
     o.at = millis() | 1;
     o.left--;
-    put(&o.c, sizeof(o.c), o.ip);
+    put(&o.m, o.m.c.what == MESSAGE ? sizeof(Msg) : sizeof(Cmd), o.ip);
   }
   for (int k = 0; k < 8; k++) {
     Info i;
@@ -94,15 +96,18 @@ void loop(const Info& me) {
     int n = lwip_recvfrom(fd, &i, sizeof(i), 0, (sockaddr*)&a, &l);
     if (n < 0) break;
     uint32_t from = a.sin_addr.s_addr;
-    if (n == sizeof(Cmd)) {
-      Cmd c;
-      memcpy(&c, &i, sizeof(c));
+    if (n == sizeof(Cmd) || n == sizeof(Msg)) {
+      Msg m = {};
+      memcpy(&m, &i, n);
+      Cmd& c = m.c;
+      if ((c.what == MESSAGE) != (n == sizeof(Msg)) && !memcmp(c.magic, "TSC1", 4)) continue;
+      if (!text(m.text, sizeof(m.text))) continue;
       if (!memcmp(c.magic, "TSA1", 4)) {
-        for (auto& o : out) if (o.left && o.ip == from && o.c.id == c.id) o.left = 0;
+        for (auto& o : out) if (o.left && o.ip == from && o.m.c.id == c.id) o.left = 0;
       } else if (!memcmp(c.magic, "TSC1", 4) && ((from ^ (uint32_t)WiFi.localIP()) & (uint32_t)WiFi.subnetMask()) == 0) {
         bool repeat = c.id == doneId && from == doneIp;
         if (!repeat && inNew) continue;  // still busy with one: it will be sent again
-        if (!repeat) { in = c; inNew = true; doneId = c.id; doneIp = from; }
+        if (!repeat) { in = m; inNew = true; doneId = c.id; doneIp = from; }
         memcpy(c.magic, "TSA1", 4);
         put(&c, sizeof(c), from);
       }
@@ -115,26 +120,36 @@ void loop(const Info& me) {
 
 const Peer* list(int& n) { n = count; return tab; }
 
-bool send(const String& host, uint8_t what, uint8_t val) {
+bool send(const String& host, uint8_t what, uint8_t val, const char* txt) {
   int k = 0;
   while (k < count && host != tab[k].i.host) k++;
   if (k == count || millis() - tab[k].seen > 8000) return false;
   int slot = -1;
   for (int j = 0; j < OUT; j++) {
-    if (out[j].left && out[j].ip == tab[k].ip && out[j].c.what == what) { slot = j; break; }  // newest wins
+    if (out[j].left && out[j].ip == tab[k].ip && out[j].m.c.what == what) { slot = j; break; }  // newest wins
     if (!out[j].left && slot < 0) slot = j;
   }
   if (slot < 0) return false;
   static uint16_t id = esp_random();
-  out[slot] = {{{'T', 'S', 'C', '1'}, ++id, what, val}, tab[k].ip, 0, 12};
+  Out& o = out[slot];
+  o.m = {};
+  memcpy(o.m.c.magic, "TSC1", 4);
+  o.m.c.id = ++id;
+  o.m.c.what = what;
+  o.m.c.val = val;
+  if (txt) strlcpy(o.m.text, txt, TEXT);
+  o.ip = tab[k].ip;
+  o.at = 0;
+  o.left = 12;
   return true;
 }
 
-bool asked(uint8_t& what, uint8_t& val) {
+bool asked(uint8_t& what, uint8_t& val, char* txt) {
   if (!inNew) return false;
   inNew = false;
-  what = in.what;
-  val = in.val;
+  what = in.c.what;
+  val = in.c.val;
+  strlcpy(txt, in.text, TEXT);
   return true;
 }
 }  // namespace peers

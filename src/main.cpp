@@ -15,7 +15,7 @@
 #include "peers.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.4.0"
+#define FW_VERSION "1.5.0"
 #endif
 
 struct Config {
@@ -57,6 +57,16 @@ uint32_t wantUntil = 0;  // Update all is waiting for this stick until then
 bool wantChecked = false;
 bool otaOnline = false;  // approve a GitHub update rather than an uploaded file
 bool booting = true;
+// A message from the All lights page. It never replaces LIVE, PREVIEW or a "no tally" screen.
+struct Note { char text[peers::TEXT] = ""; uint8_t id = 0, state = peers::NONE; uint32_t at = 0; } note;
+constexpr uint32_t NOTE_MS = 120000, NOTE_BLINK_MS = 3000;
+void setNote(uint8_t id, const char* text) {
+  strlcpy(note.text, text, sizeof(note.text));
+  note.id = id & 15;
+  note.state = text[0] ? peers::SHOWING : peers::NONE;
+  note.at = millis();
+  redraw = true;
+}
 
 // ---------- power ----------
 // The Plus2 has no way to sense USB power, so there it counts as running on battery.
@@ -188,6 +198,40 @@ void setLed(bool on) {
   if (hasLed) digitalWrite(LED_PIN, on == ledHigh ? HIGH : LOW);
 }
 
+// Draws text as large as fits the box, split between words over up to 4 lines.
+void fitText(const char* text, int x, int y, int w, int h) {
+  static const lgfx::IFont* const F[] = {&fonts::FreeSansBold24pt7b, &fonts::FreeSansBold18pt7b, &fonts::FreeSansBold12pt7b, &fonts::FreeSansBold9pt7b, &fonts::Font2, &fonts::Font0};
+  cv.setTextSize(1);
+  cv.setTextDatum(middle_center);
+  String line[4];
+  for (auto f : F) {
+    bool last = f == &fonts::Font0;
+    cv.setFont(f);
+    int lh = cv.fontHeight() * (f == &fonts::Font2 || last ? 1.0f : 0.95f), n = 0;
+    int room = min(4, max(1, h / lh));
+    bool ok = true;
+    for (auto& l : line) l = "";
+    for (const char* p = text; *p && ok;) {
+      while (*p == ' ') p++;
+      int len = strcspn(p, " ");
+      String word = String(p).substring(0, len);
+      p += len;
+      String t = line[n].length() ? line[n] + " " + word : word;
+      if (cv.textWidth(t) <= w) { line[n] = t; continue; }
+      if (line[n].length() && ++n >= room) { ok = false; break; }
+      if (cv.textWidth(word) <= w) line[n] = word;
+      else if (!last) ok = false;
+      else for (char c : word) {  // smallest font: cut a very long word
+        if (cv.textWidth(line[n] + c) > w && ++n >= room) { ok = false; break; }
+        line[n] += c;
+      }
+    }
+    if (!ok && !last) continue;
+    int used = min(n + 1, room), top = y + (h - used * lh) / 2 + lh / 2;
+    for (int i = 0; i < used; i++) cv.drawString(line[i], x + w / 2, top + i * lh);
+    return;
+  }
+}
 void draw(const Status& s) {
   uint16_t bg = TFT_BLACK, fg = TFT_WHITE;
   const char* label = "";
@@ -201,7 +245,9 @@ void draw(const Status& s) {
       else if (s.tally == Tally::Off) { fg = 0xC618; label = "STANDBY"; }
       else { bg = 0x0010; label = "WAITING"; }
   }
-  M5.Display.setBrightness((cfg.dim || eco) && s.link == Link::Up && s.tally == Tally::Off && !selectUntil && ota == Ota::No ? min<int>(cfg.bright, DIM_LEVEL) : cfg.bright);
+  bool showNote = note.state == peers::SHOWING && !selectUntil && !identUntil;
+  bool flip = showNote && millis() - note.at < NOTE_BLINK_MS && (millis() / 250) & 1;
+  M5.Display.setBrightness(!showNote && (cfg.dim || eco) && s.link == Link::Up && s.tally == Tally::Off && !selectUntil && ota == Ota::No ? min<int>(cfg.bright, DIM_LEVEL) : cfg.bright);
   if (identUntil && s.tally != Tally::Live) {  // never red or green, so it can't be mistaken for tally
     bg = (millis() / 250) & 1 ? TFT_BLUE : TFT_WHITE;
     fg = bg == TFT_BLUE ? TFT_WHITE : TFT_BLACK;
@@ -210,7 +256,38 @@ void draw(const Status& s) {
   bool sel = selectUntil != 0;
   if (sel) { bg = 0xFD20; fg = TFT_BLACK; label = "SET CAMERA"; }
   int W = cv.width(), H = cv.height();
+  if (showNote && s.link == Link::Up && s.tally == Tally::Off) {  // standby: the message fills the screen
+    cv.fillScreen(flip ? TFT_BLACK : TFT_WHITE);
+    cv.setTextColor(flip ? TFT_WHITE : TFT_BLACK);
+    int foot = H >= 120 ? 18 : 10;
+    fitText(note.text, 4, 2, W - 8, H - foot - 4);
+    if (H >= 120) cv.setFont(&fonts::Font2); else cv.setFont(&fonts::Font0);
+    cv.setTextDatum(bottom_left);
+    cv.drawString("Camera " + String(cfg.cam), 4, H - 1);
+    cv.setTextDatum(bottom_right);
+    cv.drawString(H >= 120 ? "Front button: seen" : "Front: seen", W - 4, H - 1);
+    cv.pushSprite(0, 0);
+    setLed(false);
+    return;
+  }
   cv.fillScreen(bg);
+  if (showNote) {  // tally keeps its colour, number and label; the message gets a strip below
+    int strip = H * 0.34f, top = H - strip;
+    cv.setTextColor(fg);
+    cv.setTextDatum(middle_center);
+    cv.setFont(&fonts::Font7);
+    cv.setTextSize(H >= 120 ? 1.0f : 0.6f);
+    cv.drawNumber(cfg.cam, W / 2, top * 0.34f);
+    cv.setTextSize(1);
+    cv.setFont(H >= 120 ? &fonts::FreeSansBold12pt7b : &fonts::FreeSansBold9pt7b);
+    cv.drawString(label, W / 2, top * 0.82f);
+    cv.fillRect(0, top, W, strip, flip ? TFT_WHITE : TFT_BLACK);
+    cv.setTextColor(flip ? TFT_BLACK : TFT_WHITE);
+    fitText(note.text, 3, top + 1, W - 6, strip - 2);
+    cv.pushSprite(0, 0);
+    setLed(cfg.led && s.link == Link::Up && s.tally == Tally::Live);
+    return;
+  }
   cv.setTextColor(fg);
   cv.setTextDatum(middle_center);
   cv.setFont(&fonts::Font7);
@@ -333,7 +410,7 @@ peers::Info myInfo() {
             (u == updater::State::Available ? peers::NEWER : 0) | (ota == Ota::Wait ? peers::ASKING : 0) |
             (u == updater::State::Failed ? peers::FAILED : 0) | (u == updater::State::Checking ? peers::CHECKING : 0);
   i.percent = updater::info().percent;
-  i.can = 1;
+  i.can = 2 | note.state << 2 | note.id << 4;
   i.battery = batt.level;
   i.rssi = WiFi.RSSI();
   return i;
@@ -361,6 +438,9 @@ void handleLights() {
     o["checking"] = bool(i.flags & peers::CHECKING);
     o["percent"] = i.percent;
     o["can"] = i.can > 0;
+    o["texts"] = (i.can & 3) >= 2;
+    o["msg"] = i.can >> 2 & 3;
+    o["mid"] = i.can >> 4;
     if (self) o["latest"] = String(updater::info().latest);
     o["rssi"] = i.rssi;
     o["ip"] = IPAddress(ip).toString();
@@ -446,6 +526,26 @@ void handleLight() {
   bool ok = peers::send(web.arg("host"), web.hasArg("cam") ? peers::SET_CAM : peers::IDENTIFY, cam);
   if (ok) web.send(200, "text/plain", "ok");
   else web.send(404, "text/plain", "That light isn't responding.");
+}
+// Shows a short text on one light (host) or all of them. Empty text clears it. Answers with the message number.
+void handleMessage() {
+  if (!allowed()) return;
+  String t = web.arg("text"), h = web.arg("host");
+  t.trim();
+  bool ok = t.length() < peers::TEXT;
+  for (char c : t) ok = ok && c >= 32 && c <= 126;
+  if (!ok) { web.send(400, "text/plain", "Up to 40 plain letters, numbers and signs."); return; }
+  static uint8_t id = esp_random() & 15;
+  id = id % 15 + 1;
+  if (h.length() && h != host) {
+    if (!peers::send(h, peers::MESSAGE, id, t.c_str())) { web.send(404, "text/plain", "That light isn't responding."); return; }
+  } else {
+    setNote(id, t.c_str());
+    int n;
+    const peers::Peer* p = peers::list(n);
+    if (!h.length()) for (int k = 0; k < n; k++) if ((p[k].i.can & 3) >= 2) peers::send(p[k].i.host, peers::MESSAGE, id, t.c_str());
+  }
+  web.send(200, "text/plain", String(id));
 }
 // Every stick checks GitHub, then asks on its own screen. Nothing installs without a press there.
 void wantUpdate() {
@@ -880,6 +980,7 @@ void setup() {
   web.on("/api/lights", HTTP_GET, handleLights);
   web.on("/api/light", HTTP_POST, handleLight);
   web.on("/api/updateall", HTTP_POST, handleUpdateAll);
+  web.on("/api/message", HTTP_POST, handleMessage);
   web.on("/api/identify", HTTP_POST, []() {
     if (!allowed()) return;
     if (readStatus().tally == Tally::Live) { web.send(409, "text/plain", "This camera is live, so the light won't flash."); return; }
@@ -928,7 +1029,8 @@ void loop() {
   static uint32_t peerAt = 0;
   if (millis() - peerAt > 40) { peerAt = millis(); peers::loop(myInfo()); }
   uint8_t what, val;
-  if (peers::asked(what, val)) {  // from another stick's All lights page
+  char text[peers::TEXT];
+  if (peers::asked(what, val, text)) {  // from another stick's All lights page
     if (what == peers::SET_CAM && val >= 1 && val <= 8 && val != cfg.cam) {
       cfg.cam = val;
       saveCfg();
@@ -937,6 +1039,7 @@ void loop() {
     } else if (what == peers::IDENTIFY && readStatus().tally != Tally::Live) identUntil = millis() + 4000;
     else if (what == peers::UPDATE) wantUpdate();
     else if (what == peers::CHECK) updater::check();
+    else if (what == peers::MESSAGE) setNote(val, text);
   }
 
   if (wantUntil) {
@@ -953,7 +1056,8 @@ void loop() {
   }
   // Only a question that is on the screen can be answered.
   Tally tNow = readStatus().tally;
-  bool asking = ota == Ota::Wait && tNow != Tally::Live && !(otaRemote && tNow == Tally::Preview);
+  bool noteUp = note.state == peers::SHOWING;  // a message goes before an update question
+  bool asking = ota == Ota::Wait && !noteUp && tNow != Tally::Live && !(otaRemote && tNow == Tally::Preview);
 #ifdef TEST_APPROVE
   static uint32_t askAt = 0;
   if (!asking) askAt = 0;
@@ -993,6 +1097,9 @@ void loop() {
   if (asking) {
   } else if (confirming) {
     if (M5.BtnA.wasPressed() && readStatus().tally != Tally::Live) share::approve();
+  } else if (noteUp && !selectUntil && M5.BtnA.wasClicked()) {
+    note.state = peers::SEEN;
+    redraw = true;
   } else if (selectUntil) {
     if (M5.BtnA.wasClicked()) {
       cfg.cam = cfg.cam % 8 + 1;
@@ -1007,6 +1114,12 @@ void loop() {
   } else if (M5.BtnA.wasHold()) {
     selectUntil = millis() + 3000;
     lastDraw = 0;
+  }
+  if (note.state == peers::SHOWING) {
+    static uint32_t phase = 0;
+    uint32_t age = millis() - note.at;
+    if (age > NOTE_MS) { note.state = peers::MISSED; redraw = true; }
+    else if (age < NOTE_BLINK_MS + 300 && phase != millis() / 250) { phase = millis() / 250; redraw = true; }
   }
   // Tap B: brightness. Hold B 3 s: WiFi setup.
   if (M5.BtnB.wasClicked() && !declined) {
@@ -1064,7 +1177,9 @@ void loop() {
   if (!booting && (diff || redraw || !lastDraw || millis() - lastDraw > 2000)) {
     prev = s;
     redraw = false;
-    if (ota == Ota::Wait && s.tally != Tally::Live && !(otaRemote && s.tally == Tally::Preview))
+    bool noteNow = note.state == peers::SHOWING && !(confirming && s.tally != Tally::Live);
+    if (noteNow) draw(s);
+    else if (ota == Ota::Wait && s.tally != Tally::Live && !(otaRemote && s.tally == Tally::Preview))
       message("Install update?", otaOnline ? String("Version ") + updater::info().latest : String("From a file"), "Front button: yes", "Side button: not now");
     else if (confirming && s.tally != Tally::Live) showCode("Yes: press the front button");
     else draw(s);

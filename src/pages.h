@@ -138,10 +138,15 @@ article{background:var(--card);border:1px solid var(--line);border-radius:12px;o
 .st.live{background:#c4161c}.st.preview{background:#0b7a34}.st.off{background:#24282d}.st.gone{background:var(--off);color:var(--offt)}
 .in{padding:.9rem 1rem 1rem}.in h2{margin:0;overflow-wrap:anywhere}.in p{margin:.2rem 0 .8rem}
 .in label{display:block}.in label span{display:block;margin-bottom:.3rem}
+#pre{display:flex;flex-wrap:wrap;gap:.5rem;margin:.8rem 0}#pre button{width:auto;flex:1 0 auto}#own{display:flex;gap:.5rem}#own input{flex:1;min-width:0}#own button{width:auto}
 .warn{color:#b3261e;font-weight:600}@media(prefers-color-scheme:dark){.warn{color:#ff8a80}}
 #msg{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);background:#15171a;color:#fff;border:1px solid #555;padding:.6rem 1rem;border-radius:8px}
 </style><main><div id=top><h1>All lights</h1><a href=/>This light's settings</a></div>
 <p id=note class=mut role=status>Looking for lights...</p><div id=list></div>
+<section style="margin-top:1rem"><h2>Message to operators</h2>
+<label><span>Send to</span><select id=to><option value="">All lights</option></select></label>
+<div id=pre></div><form id=own><input id=txt maxlength=40 autocomplete=off aria-label="Your own message" placeholder="Your own message"><button class=go>Send</button></form>
+<p class=mut>Fills the screen in standby. On LIVE and PREVIEW it only uses a strip at the bottom. The front button marks it as seen. Clears itself after 2 minutes.</p><button id=clr type=button>Clear messages</button></section>
 <section style="margin-top:1rem"><h2>Updates</h2><p id=umsg role=status style="margin:0 0 .8rem"></p><button id=upd hidden></button></section>
 <p class=mut>Lights on this WiFi appear here by themselves within a few seconds.</p>
 <div id=msg role=status hidden></div></main><script>
@@ -165,12 +170,23 @@ if(no.length)m.push('Too old to update from here: '+names(no)+'. Open Settings o
 $('umsg').textContent=m.join(' ');var n=old.length-no.length;$('upd').hidden=false;$('upd').disabled=!!busy;$('upd').className=n?'go':'';$('upd').textContent=n?(n==1?'Update 1 light':'Update all '+n+' lights'):'Check for updates';upd.n=n}
 function upd(){asked=Date.now();$('upd').disabled=true;fetch('/api/updateall',{method:'POST',headers:{'X-Tally':'1'},body:new URLSearchParams(upd.n?{}:{check:1})}).then(function(r){if(!r.ok)throw 0}).catch(function(){asked=0;say('That did not work. Try again.')})}
 function label(s){return s.name||s.host}
-function make(h){var c={a:el('article'),st:el('div',null,'st'),n:el('b'),t:el('span'),h:el('h2'),i:el('p',null,'mut'),w:el('p',null,'warn'),sel:el('select'),f:el('button','Flash this light'),o:el('a','Settings','btn')};
+var M={};
+function plain(t){return t.replace(/[\u2018\u2019\u02bc]/g,"'").replace(/[\u201c\u201d]/g,'"').replace(/[\u2013\u2014]/g,'-').replace(/\u2026/g,'...').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim()}
+function tell(t){t=plain(t);if(/[^ -~]/.test(t)){say('The lights can only show English letters, numbers and signs.');return Promise.resolve(false)}if(t.length>40){say('Up to 40 characters.');return Promise.resolve(false)}
+var h=$('to').value,on=Object.keys(C).map(function(k){return C[k].s}).filter(function(s){return s.ago<=8&&(!h||s.host==h)}),d={text:t};if(h)d.host=h;
+return fetch('/api/message',{method:'POST',headers:{'X-Tally':'1'},body:new URLSearchParams(d)}).then(function(r){return r.text().then(function(x){if(!r.ok)throw Error(x);
+on.forEach(function(s){if(s.texts)M[s.host]=t?{id:+x,t:t,at:Date.now()}:null});var o=on.filter(function(s){return!s.texts});say((t?'Sent':'Cleared')+(o.length?'. Too old for messages, update first: '+names(o):''));poll();return true})})
+.catch(function(e){say(e instanceof TypeError?'Could not reach the light that serves this page.':e.message);return false})}
+function news(c,s){var m=M[s.host],t='',w=false,on=s.mid==(m&&m.id);if(m){if(on&&s.msg){m.got=1;if(s.msg==1)t='On screen: '+m.t;else{m.end=m.end||Date.now();t=s.msg==2?'Seen: '+m.t:'Not seen in 2 minutes: '+m.t;w=s.msg==3}}else if(m.got)M[s.host]=null;else if(Date.now()-m.at>4000){t='Not delivered: '+m.t;w=true;m.end=m.end||Date.now()}else t='Sending: '+m.t;if(m.end&&Date.now()-m.end>6e4)M[s.host]=null}
+if(!t&&s.msg==1)t='A message is on screen.';c.m.textContent=t;c.m.hidden=!t;c.m.className=w?'warn':''}
+function people(a){var k=a.map(function(s){return s.host+s.cam+label(s)}).join();if(k==people.k||document.activeElement==$('to'))return;people.k=k;var v=$('to').value;$('to').length=1;
+a.forEach(function(s){var o=el('option','Camera '+s.cam+', '+label(s));o.value=s.host;$('to').append(o)});$('to').value=v;if($('to').selectedIndex<0)$('to').value=''}
+function make(h){var c={a:el('article'),st:el('div',null,'st'),n:el('b'),t:el('span'),h:el('h2'),i:el('p',null,'mut'),w:el('p',null,'warn'),m:el('p'),sel:el('select'),f:el('button','Flash this light'),o:el('a','Settings','btn')};
 for(var i=1;i<9;i++){var o=el('option','Camera '+i);o.value=i;c.sel.append(o)}
-var inn=el('div',null,'in'),l=el('label'),r=el('div',null,'row');l.append(el('span','Camera'),c.sel);r.style.marginTop='.8rem';r.append(c.f,c.o);c.st.append(c.n,c.t);inn.append(c.h,c.i,c.w,l,r);c.a.append(c.st,inn);
+var inn=el('div',null,'in'),l=el('label'),r=el('div',null,'row');l.append(el('span','Camera'),c.sel);r.style.marginTop='.8rem';r.append(c.f,c.o);c.st.append(c.n,c.t);inn.append(c.h,c.i,c.w,c.m,l,r);c.a.append(c.st,inn);
 c.sel.onchange=function(){var v=c.sel.value;c.want=v;c.hold=Date.now()+3000;send(c.s,'/api/config',{cam:v}).then(poll).catch(function(e){c.want=c.hold=0;say(e.message);poll()})};
 c.f.onclick=function(){send(c.s,'/api/identify').then(function(){say(label(c.s)+' is flashing blue')}).catch(function(e){say(e.message)})};return C[h]=c}
-function up(c,s){c.s=s;if(c.want){if(s.cam==c.want){say(label(s)+' is now camera '+s.cam);c.want=c.hold=0}else if(c.hold<Date.now()){say(label(s)+' did not answer. It is still camera '+s.cam+'.');c.want=0}}var gone=s.ago>8,ok=s.link=='up';
+function up(c,s){c.s=s;news(c,s);if(c.want){if(s.cam==c.want){say(label(s)+' is now camera '+s.cam);c.want=c.hold=0}else if(c.hold<Date.now()){say(label(s)+' did not answer. It is still camera '+s.cam+'.');c.want=0}}var gone=s.ago>8,ok=s.link=='up';
 c.st.className='st '+(gone?'gone':ok?s.tally:'');c.n.textContent=s.cam;
 c.t.textContent=gone?'Not responding':ok?{live:'LIVE',preview:'PREVIEW',off:'Standby',unknown:'Waiting'}[s.tally]:s.link=='nowifi'?'No WiFi':'No switcher';
 c.h.textContent=label(s);c.i.textContent=(s.battery<0?'Battery unknown':'Battery '+s.battery+'%'+(s.usb?', plugged in':''))+'. WiFi '+(s.rssi>-60?'strong':s.rssi>-75?'OK':'weak')+'. '+s.ip+(s.self?'. You are on this one.':'');
@@ -182,8 +198,11 @@ a.sort(function(x,y){return x.cam-y.cam||(x.host<y.host?-1:1)});a.forEach(functi
 Object.keys(C).forEach(function(h){if(!seen[h]){C[h].a.remove();delete C[h]}});
 var k=a.map(function(s){return s.host}).join();if(k!=poll.k&&!$('list').contains(document.activeElement)){poll.k=k;a.forEach(function(s){$('list').append(C[s.host].a)})}else a.forEach(function(s){if(!C[s.host].a.isConnected)$('list').append(C[s.host].a)});
 var g=a.filter(function(s){return s.ago>8}).length,l=a.filter(function(s){return s.low&&s.ago<=8}).length;
-$('note').textContent=a.length+(a.length==1?' light':' lights')+(g?', '+g+' not responding':'')+(l?', '+l+' with a low battery':'')+'.';updates(a)})
+$('note').textContent=a.length+(a.length==1?' light':' lights')+(g?', '+g+' not responding':'')+(l?', '+l+' with a low battery':'')+'.';people(a);updates(a)})
 .catch(function(){if(++fails>2)$('note').textContent=leaving?'This light is restarting after its update. The page comes back by itself.':'Lost contact with the light that serves this page. Check your WiFi, or open this page from another light.'})}
 $('upd').onclick=upd;
+['Stand by','Go wide','Go tight','Hold shot','Check focus','Slow down'].forEach(function(t){var b=el('button',t);b.type='button';b.onclick=function(){tell(t)};$('pre').append(b)});
+$('own').onsubmit=function(e){e.preventDefault();var v=$('txt').value;if(v.trim())tell(v).then(function(ok){if(ok)$('txt').value=''})};
+$('clr').onclick=function(){tell('')};
 (function loop(){(document.hidden?Promise.resolve():poll()).then(function(){setTimeout(loop,700)})})();
 </script>)~";
