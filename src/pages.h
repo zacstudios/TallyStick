@@ -43,6 +43,8 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:.35rem 1rem;margin:0}dt{color
 <label class=f><span>Brightness</span><input id=bright type=range min=70 max=255></label>
 <label class=c><input type=checkbox id=dim>Dim the screen in standby</label>
 <label class=c><input type=checkbox id=led>Red LED when live</label>
+<label class=c><input type=checkbox id=flash>Flash the screen when going live</label>
+<div id=bz hidden><label class=c><input type=checkbox id=beep>Beep when going live</label><p class=mut style="margin:.2rem 0 .6rem">Microphones near the camera may pick up the beep.</p><button id=tryb style="margin-bottom:.8rem">Try the beep</button></div>
 <label class=c><input type=checkbox id=flip>Turn the screen upside down</label></section>
 <section><h2>Battery</h2><label class=f style="margin-top:0"><span>Power saving</span><select id=eco><option value=1>On battery only<option value=2>Always<option value=0>Never</select></label><p class=mut style="margin:0">Dims standby and slows the light down to make the battery last longer.</p></section>
 <section><h2>Switcher</h2>
@@ -70,7 +72,7 @@ function src(n){if(n<0)return'none';if(S.zero&&n<4)return'Camera '+(n+1);if(n>0&
 return{0:'Black',1000:'Colour bars',2001:'Colour 1',2002:'Colour 2',3010:'Media 1',3020:'Media 2',5001:'MultiSource'}[n]||'Source '+n}
 function el(t,x,c){var e=document.createElement(t);e.textContent=x;if(c)e.className=c;return e}
 for(var i=1;i<9;i++)(function(i){var b=el('button',i);b.setAttribute('aria-label','Camera '+i);b.onclick=function(){save({cam:i})};$('pick').append(b)})(i);
-function fill(s){['name','bright','ip','num','eco'].forEach(function(k){if(document.activeElement!=$(k))$(k).value=s[k]});['dim','led','flip','keys'].forEach(function(k){$(k).checked=s[k]})}
+function fill(s){['name','bright','ip','num','eco'].forEach(function(k){if(document.activeElement!=$(k))$(k).value=s[k]});['dim','led','flash','beep','flip','keys'].forEach(function(k){$(k).checked=s[k]});$('bz').hidden=!s.buzzer}
 function show(s){var up=s.link=='up';$('hero').className=up?s.tally:'';$('title').textContent=s.name?s.name+' - TallyStick':'TallyStick';
 $('hcam').textContent='Camera '+s.cam;$('htxt').textContent=up?T[s.tally]:L[s.link];$('hsub').textContent=s.low?'Battery low: '+s.battery+'%':up?'Connected to '+s.osee:'';
 $('cams').replaceChildren.apply($('cams'),s.cams.map(function(t,i){var d=el('div','',t);d.append(el('b',i+1),el('small',up?(t=='live'?'Live':t=='preview'?'Preview':'-'):'?'));return d}));
@@ -88,9 +90,9 @@ function poll(){return fetch('/api/state',{cache:'no-store'}).then(function(r){r
 .catch(function(){if(++fails>2){$('hero').className='';$('htxt').textContent='Light not reachable';$('hsub').textContent='Check its power and WiFi'}})}
 (function loop(){(busy||document.hidden?Promise.resolve():poll()).then(function(){setTimeout(loop,1000)})})();
 $('name').onchange=function(){save({name:this.value})};$('bright').onchange=function(){save({bright:this.value})};$('eco').onchange=function(){save({eco:this.value})};$('num').onchange=function(){save({num:this.value})};
-$('ip').onchange=function(){save({ip:this.value})};['dim','led','flip','keys'].forEach(function(k){$(k).onchange=function(){var d={};d[k]=this.checked?1:0;save(d)}});
+$('ip').onchange=function(){save({ip:this.value})};['dim','led','flash','beep','flip','keys'].forEach(function(k){$(k).onchange=function(){var d={};d[k]=this.checked?1:0;save(d)}});
 function act(u,t){return function(){post(u).then(function(){say(t)}).catch(function(e){say(e.message)})}}
-$('ident').onclick=act('/api/identify','The light is flashing blue');$('rescan').onclick=act('/api/reconnect','Reconnecting');
+$('ident').onclick=act('/api/identify','The light is flashing blue');$('tryb').onclick=act('/api/beep','Beep');$('rescan').onclick=act('/api/reconnect','Reconnecting');
 $('restart').onclick=function(){if(confirm('Restart the light? Tally stops for a few seconds.'))act('/api/restart','Restarting')()};
 $('up').onclick=function(){var f=$('fw').files[0],m=$('upmsg');if(!f){m.textContent='Choose a file first.';return}$('up').disabled=true;busy=true;
 function end(t){m.textContent=t;$('up').disabled=false;busy=false}

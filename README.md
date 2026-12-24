@@ -62,6 +62,8 @@ Open the IP address shown at the bottom left of the screen. There is no password
   strip at the bottom on LIVE and PREVIEW. Networks that keep devices apart (guest WiFi) hide the others
 - **Use phone as tally:** `/tally?cam=3` turns a phone into a tally light
 - **Flash this light:** shows which stick you are setting up
+- **Going live:** the screen flashes for a second and a half, then stays red. Can also beep (off at first, because
+  microphones may pick it up; not on the original M5StickC, which has no buzzer)
 - Screen name, brightness, dim in standby, LED, upside-down mounting, power saving
 - **Check for updates:** looks at this project's GitHub page. The stick also looks once after starting and once a day.
   Nothing installs until you press Install and then the front button. Tally keeps running during the download, which

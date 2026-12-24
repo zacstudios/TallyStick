@@ -15,7 +15,7 @@
 #include "peers.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.5.0"
+#define FW_VERSION "1.6.0"
 #endif
 
 struct Config {
@@ -24,6 +24,7 @@ struct Config {
   uint32_t ip = 0;  // 0 = find automatically
   bool dim = false, led = true, flip = false;
   char name[17] = "";
+  bool flash = true, beep = false;  // when this camera goes live
   uint8_t eco = 1;  // power saving: 0 never, 1 on battery, 2 always
 } cfg;
 
@@ -92,6 +93,8 @@ void saveCfg() {
   prefs.putUInt("ip", cfg.ip);
   prefs.putBool("dim", cfg.dim);
   prefs.putBool("led", cfg.led);
+  prefs.putBool("flash", cfg.flash);
+  prefs.putBool("beep", cfg.beep);
   prefs.putBool("flip", cfg.flip);
   prefs.putString("name", cfg.name);
   prefs.putUChar("eco", cfg.eco);
@@ -198,6 +201,56 @@ void setLed(bool on) {
   if (hasLed) digitalWrite(LED_PIN, on == ledHigh ? HIGH : LOW);
 }
 
+// ---------- going live ----------
+// Two short beeps on the Plus and Plus2 buzzer, without holding up tally.
+constexpr int BUZZ_PIN = 2, BUZZ_CH = 4;
+bool hasBuzzer = false;
+uint32_t beepAt = 0;
+uint32_t stamp() { uint32_t t = millis(); return t ? t : 1; }  // 0 means "not running"
+void startBeep() { if (hasBuzzer) beepAt = stamp(); }
+void beepLoop() {
+  static bool on = false;
+  uint32_t age = millis() - beepAt;
+  bool want = beepAt && (age < 120 || (age >= 200 && age < 320));
+  if (beepAt && age >= 320) beepAt = 0;
+  if (want == on) return;
+  on = want;
+  if (on) {
+    ledcSetup(BUZZ_CH, 4000, 8);  // loudest near 4 kHz
+    ledcAttachPin(BUZZ_PIN, BUZZ_CH);
+    ledcWrite(BUZZ_CH, 128);
+  } else {
+    ledcWrite(BUZZ_CH, 0);
+    ledcDetachPin(BUZZ_PIN);
+    pinMode(BUZZ_PIN, OUTPUT);
+    digitalWrite(BUZZ_PIN, LOW);
+  }
+}
+// Red first, then white and red in turn, ending red. 2.5 flashes a second, under the 3 a second
+// that can affect people with photosensitive epilepsy.
+constexpr uint32_t FLASH_STEP = 200, FLASH_MS = 1600;
+uint32_t liveAt = 0;
+void watchLive(const Status& s) {
+  static Tally known = Tally::Unknown;  // kept while the switcher is away, so coming back on air is quiet
+  static uint32_t leftAt = 0;
+  if (s.link != Link::Up || s.tally == Tally::Unknown) return;
+  if (s.tally == Tally::Live && known != Tally::Live) {
+    bool flutter = leftAt && millis() - leftAt < 1000;
+    if (!flutter) {
+      if (cfg.flash) liveAt = stamp();
+      if (cfg.beep && known != Tally::Unknown) startBeep();  // never when switched on during a shot
+    }
+  } else if (s.tally != Tally::Live && known == Tally::Live) {
+    leftAt = stamp();
+    liveAt = 0;
+  }
+  known = s.tally;
+  static uint32_t phase = 0;
+  if (!liveAt) return;
+  uint32_t p = (millis() - liveAt) / FLASH_STEP;
+  if (p != phase) { phase = p; redraw = true; }
+  if (millis() - liveAt >= FLASH_MS) { liveAt = 0; redraw = true; }
+}
 // Draws text as large as fits the box, split between words over up to 4 lines.
 void fitText(const char* text, int x, int y, int w, int h) {
   static const lgfx::IFont* const F[] = {&fonts::FreeSansBold24pt7b, &fonts::FreeSansBold18pt7b, &fonts::FreeSansBold12pt7b, &fonts::FreeSansBold9pt7b, &fonts::Font2, &fonts::Font0};
@@ -240,14 +293,19 @@ void draw(const Status& s) {
     case Link::Searching: bg = 0x0010; label = "FINDING OSEE"; break;
     case Link::Connecting: bg = 0x0010; label = "NO SWITCHER"; break;
     case Link::Up:
-      if (s.tally == Tally::Live) { bg = TFT_RED; label = "LIVE"; }
+      if (s.tally == Tally::Live) {
+        bool white = liveAt && (millis() - liveAt) / FLASH_STEP & 1;
+        bg = white ? TFT_WHITE : TFT_RED;
+        fg = white ? TFT_RED : TFT_WHITE;
+        label = "LIVE";
+      }
       else if (s.tally == Tally::Preview) { bg = TFT_GREEN; fg = TFT_BLACK; label = "PREVIEW"; }
       else if (s.tally == Tally::Off) { fg = 0xC618; label = "STANDBY"; }
       else { bg = 0x0010; label = "WAITING"; }
   }
   bool showNote = note.state == peers::SHOWING && !selectUntil && !identUntil;
   bool flip = showNote && millis() - note.at < NOTE_BLINK_MS && (millis() / 250) & 1;
-  M5.Display.setBrightness(!showNote && (cfg.dim || eco) && s.link == Link::Up && s.tally == Tally::Off && !selectUntil && ota == Ota::No ? min<int>(cfg.bright, DIM_LEVEL) : cfg.bright);
+  M5.Display.setBrightness(!showNote && (cfg.dim || eco) && s.link == Link::Up && s.tally == Tally::Off && !selectUntil && ota == Ota::No ? min<int>(cfg.bright, DIM_LEVEL) : liveAt && s.tally == Tally::Live ? 255 : cfg.bright);
   if (identUntil && s.tally != Tally::Live) {  // never red or green, so it can't be mistaken for tally
     bg = (millis() / 250) & 1 ? TFT_BLUE : TFT_WHITE;
     fg = bg == TFT_BLUE ? TFT_WHITE : TFT_BLACK;
@@ -482,6 +540,9 @@ void handleState() {
   d["bright"] = cfg.bright;
   d["dim"] = cfg.dim;
   d["led"] = cfg.led;
+  d["flash"] = cfg.flash;
+  d["beep"] = cfg.beep;
+  d["buzzer"] = hasBuzzer;
   d["flip"] = cfg.flip;
   d["keys"] = cfg.keys;
   d["num"] = cfg.numbering;
@@ -576,6 +637,8 @@ void handleConfig() {
   flag("keys", n.keys);
   flag("dim", n.dim);
   flag("led", n.led);
+  flag("flash", n.flash);
+  flag("beep", n.beep);
   flag("flip", n.flip);
   if (web.hasArg("ip")) {
     String t = web.arg("ip");
@@ -932,6 +995,7 @@ void startWifi(bool forcePortal) {
 void setup() {
   auto c = M5.config();
   c.serial_baudrate = 115200;
+  c.internal_spk = false;  // the buzzer is driven directly
   M5.begin(c);
   setCpuFrequencyMhz(80);  // plenty for this; the updater uses 160 while it works
   M5.Display.setRotation(1);
@@ -939,6 +1003,7 @@ void setup() {
   ledHigh = bd == m5::board_t::board_M5StickCPlus2;
   if (ledHigh) LED_PIN = 19;
   hasLed = ledHigh || bd == m5::board_t::board_M5StickC || bd == m5::board_t::board_M5StickCPlus;
+  hasBuzzer = ledHigh || bd == m5::board_t::board_M5StickCPlus;
   if (hasLed) { pinMode(LED_PIN, OUTPUT); setLed(false); }
   cv.setColorDepth(8);  // half the memory of 16; updates need every bit of it
   cv.createSprite(M5.Display.width(), M5.Display.height());
@@ -952,6 +1017,8 @@ void setup() {
   cfg.ip = prefs.getUInt("ip", 0);
   cfg.dim = prefs.getBool("dim", false);
   cfg.led = prefs.getBool("led", true);
+  cfg.flash = prefs.getBool("flash", true);
+  cfg.beep = prefs.getBool("beep", false);
   cfg.flip = prefs.getBool("flip", false);
   cfg.eco = prefs.getUChar("eco", 1);
   if (prefs.isKey("name")) prefs.getString("name", cfg.name, sizeof(cfg.name));
@@ -985,6 +1052,12 @@ void setup() {
     if (!allowed()) return;
     if (readStatus().tally == Tally::Live) { web.send(409, "text/plain", "This camera is live, so the light won't flash."); return; }
     identUntil = millis() + 4000;
+    web.send(200, "text/plain", "ok");
+  });
+  web.on("/api/beep", HTTP_POST, []() {
+    if (!allowed()) return;
+    if (readStatus().tally == Tally::Live) { web.send(409, "text/plain", "This camera is live, so the light won't beep."); return; }
+    startBeep();
     web.send(200, "text/plain", "ok");
   });
   web.on("/api/reconnect", HTTP_POST, []() { if (!allowed()) return; reconnect = true; web.send(200, "text/plain", "ok"); });
@@ -1130,6 +1203,8 @@ void loop() {
   if (M5.BtnB.pressedFor(3000)) requestPortal();
 
   Status s = readStatus();
+  watchLive(s);
+  beepLoop();
   // Boot screen until the Osee answers. A live camera skips straight to red.
   if (booting) {
     static uint32_t t0 = millis(), upAt = 0;
