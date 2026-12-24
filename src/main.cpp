@@ -15,7 +15,7 @@
 #include "peers.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.6.3"
+#define FW_VERSION "1.6.4"
 #endif
 
 struct Config {
@@ -64,8 +64,10 @@ constexpr uint32_t NOTE_MS = 120000;
 
 // ---------- power ----------
 // The Plus2 has no way to sense USB power, so there it counts as running on battery.
-struct Batt { int level = -1; bool usb = false; } batt;
+struct Batt { int level = -1; bool usb = false, low = false; } batt;
 volatile bool eco = false;
+// Once low it stays low until it is clearly above the limit, as the level wobbles by a few percent.
+bool isLow(bool was, int level, bool usb, int limit) { return !usb && level >= 0 && level <= (was ? limit + 5 : limit); }
 void updatePower(bool force = false) {
   static uint32_t last = 0;
   if (!force && last && millis() - last < 3000) return;
@@ -73,10 +75,12 @@ void updatePower(bool force = false) {
   batt.level = M5.Power.getBatteryLevel();
   int v = M5.Power.getVBUSVoltage();
   batt.usb = v > 4000;
+  // Measured: a Plus goes from 30% to off in 9 minutes, and from 15% in under 3.
+  batt.low = isLow(batt.low, batt.level, batt.usb, M5.getBoard() == m5::board_t::board_M5StickCPlus2 ? 15 : 30);
   bool e = (cfg.eco == 2 || (cfg.eco == 1 && !batt.usb));
   eco = e;  // WiFi sleep was measured too: no saving, twice the delay
 }
-bool lowBatt() { return !batt.usb && batt.level >= 0 && batt.level <= 15; }
+bool lowBatt() { return batt.low; }
 
 void saveCfg() {
   prefs.putUChar("cam", cfg.cam);
