@@ -12,9 +12,10 @@
 #include "pages.h"
 #include "updater.h"
 #include "share.h"
+#include "peers.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.2.3"
+#define FW_VERSION "1.3.0"
 #endif
 
 struct Config {
@@ -299,6 +300,56 @@ void bootScreen(int step, const String& detail = "") {
 
 // ---------- web ----------
 // Changes need a header that other websites can't send to us.
+peers::Info myInfo() {
+  peers::Info i = {};
+  Status s = readStatus();
+  memcpy(i.magic, "TSP1", 4);
+  strlcpy(i.host, host.c_str(), sizeof(i.host));
+  strlcpy(i.name, cfg.name, sizeof(i.name));
+  strlcpy(i.fw, FW_VERSION, sizeof(i.fw));
+  i.cam = cfg.cam;
+  i.tally = (uint8_t)s.tally;
+  i.link = (uint8_t)s.link;
+  auto u = updater::info().state;
+  i.flags = (batt.usb ? peers::USB : 0) | (lowBatt() ? peers::LOW_BATT : 0) | (ledHigh ? peers::PLUS2 : 0) |
+            (u == updater::State::Installing || u == updater::State::Ready ? peers::UPDATING : 0);
+  i.battery = batt.level;
+  i.rssi = WiFi.RSSI();
+  return i;
+}
+void handleLights() {
+  static const char* tn[] = {"unknown", "off", "preview", "live"};
+  static const char* ln[] = {"nowifi", "searching", "connecting", "up"};
+  JsonDocument d;
+  auto add = [&](const peers::Info& i, uint32_t ip, uint32_t ago, bool self) {
+    JsonObject o = d.add<JsonObject>();
+    o["host"] = String(i.host);  // String: copied, because i may not outlive this
+    o["name"] = String(i.name);
+    o["fw"] = String(i.fw);
+    o["cam"] = i.cam;
+    o["tally"] = tn[i.tally];
+    o["link"] = ln[i.link];
+    o["battery"] = i.battery;
+    o["usb"] = bool(i.flags & peers::USB);
+    o["low"] = bool(i.flags & peers::LOW_BATT);
+    o["plus2"] = bool(i.flags & peers::PLUS2);
+    o["updating"] = bool(i.flags & peers::UPDATING);
+    o["rssi"] = i.rssi;
+    o["ip"] = IPAddress(ip).toString();
+    o["ago"] = ago / 1000;
+    o["self"] = self;
+  };
+  add(myInfo(), (uint32_t)WiFi.localIP(), 0, true);
+  int n;
+  const peers::Peer* p = peers::list(n);
+  for (int k = 0; k < n; k++) {
+    uint32_t ago = millis() - p[k].seen;
+    if (ago < 600000) add(p[k].i, p[k].ip, ago, false);  // gone for 10 minutes: probably put away
+  }
+  String out;
+  serializeJson(d, out);
+  web.send(200, "application/json", out);
+}
 bool allowed() {
   if (web.hasHeader("X-Tally")) return true;
   web.send(403, "text/plain", "Use the light's own page.");
@@ -359,6 +410,15 @@ void handleState() {
   web.send(200, "application/json", o);
 }
 // Only the settings that are sent get changed.
+// Passes a change on to another stick, so the page only ever talks to this one.
+void handleLight() {
+  if (!allowed()) return;
+  int cam = web.arg("cam").toInt();
+  if (web.hasArg("cam") && (cam < 1 || cam > 8)) { web.send(400, "text/plain", "Cameras go from 1 to 8."); return; }
+  bool ok = peers::send(web.arg("host"), web.hasArg("cam") ? peers::SET_CAM : peers::IDENTIFY, cam);
+  if (ok) web.send(200, "text/plain", "ok");
+  else web.send(404, "text/plain", "That light isn't responding.");
+}
 void handleConfig() {
   if (!allowed()) return;
   Config n = cfg;
@@ -772,6 +832,9 @@ void setup() {
   web.on("/favicon.ico", HTTP_GET, []() { web.send(204); });
   web.on("/api/state", HTTP_GET, handleState);
   web.on("/api/config", HTTP_POST, handleConfig);
+  web.on("/all", HTTP_GET, []() { web.send_P(200, "text/html", ALL); });
+  web.on("/api/lights", HTTP_GET, handleLights);
+  web.on("/api/light", HTTP_POST, handleLight);
   web.on("/api/identify", HTTP_POST, []() {
     if (!allowed()) return;
     if (readStatus().tally == Tally::Live) { web.send(409, "text/plain", "This camera is live, so the light won't flash."); return; }
@@ -816,6 +879,17 @@ void loop() {
   M5.update();
   web.handleClient();
   updatePower();
+  static uint32_t peerAt = 0;
+  if (millis() - peerAt > 40) { peerAt = millis(); peers::loop(myInfo()); }
+  uint8_t what, val;
+  if (peers::asked(what, val)) {  // from another stick's All lights page
+    if (what == peers::SET_CAM && val >= 1 && val <= 8 && val != cfg.cam) {
+      cfg.cam = val;
+      saveCfg();
+      publishCfg();
+      redraw = true;
+    } else if (what == peers::IDENTIFY && readStatus().tally != Tally::Live) identUntil = millis() + 4000;
+  }
 
   if (ota != Ota::No) {
     if ((int32_t)(millis() - otaUntil) > 0) { ota = Ota::No; redraw = true; }

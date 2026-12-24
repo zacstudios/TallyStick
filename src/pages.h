@@ -36,7 +36,8 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:.35rem 1rem;margin:0}dt{color
 <div id=hero role=status><span id=hcam></span><b id=htxt>Loading</b><span id=hsub></span></div>
 <section><h2>All cameras</h2><div id=cams></div><p class=mut id=src style="margin:.8rem 0 0"></p></section>
 <section><h2>This light's camera</h2><div id=pick></div>
-<div class=row style="margin-top:.8rem"><button id=ident>Flash this light</button><a class=btn href=/tally>Use phone as tally</a></div></section>
+<div class=row style="margin-top:.8rem"><button id=ident>Flash this light</button><a class=btn href=/tally>Use phone as tally</a></div>
+<a class=btn href=/all style="margin-top:.6rem">All lights</a></section>
 <section><h2>Display</h2>
 <label class=f><span>Name on the screen</span><input id=name maxlength=16 placeholder="e.g. Stage left" autocomplete=off></label>
 <label class=f><span>Brightness</span><input id=bright type=range min=70 max=255></label>
@@ -126,3 +127,47 @@ var n=[].filter.call(document.querySelectorAll('.n'),function(e){return e.datase
 g('s').value=w.S;g('t').textContent=w.S;g('w').hidden=o;g('p').required=!o;g('p').minLength=o?0:8;g('p').value=o?'':w.P;g('a').hidden=g('c').hidden=true;g('b').hidden=false;
 g('m').textContent='';g('x').hidden=!!n}).catch(function(e){g('m').className='bad';g('m').textContent=e.message});this.value=''};
 )~";
+
+static const char ALL[] PROGMEM = R"~(<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>All lights - TallyStick</title><link rel=stylesheet href=/style.css><style>
+main{max-width:64rem}
+#top{display:flex;justify-content:space-between;align-items:baseline;gap:1rem}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(17rem,1fr));gap:1rem}
+article{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.st{display:flex;align-items:center;gap:.9rem;padding:.7rem 1rem;background:#1c2a63;color:#fff}
+.st b{font-size:2.6rem;line-height:1.1;min-width:1.6rem;text-align:center}.st span{font-size:1.15rem;font-weight:600}
+.st.live{background:#c4161c}.st.preview{background:#0b7a34}.st.off{background:#24282d}.st.gone{background:var(--off);color:var(--offt)}
+.in{padding:.9rem 1rem 1rem}.in h2{margin:0;overflow-wrap:anywhere}.in p{margin:.2rem 0 .8rem}
+.in label{display:block}.in label span{display:block;margin-bottom:.3rem}
+.warn{color:#b3261e;font-weight:600}@media(prefers-color-scheme:dark){.warn{color:#ff8a80}}
+#msg{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);background:#15171a;color:#fff;border:1px solid #555;padding:.6rem 1rem;border-radius:8px}
+</style><main><div id=top><h1>All lights</h1><a href=/>This light's settings</a></div>
+<p id=note class=mut role=status>Looking for lights...</p><div id=list></div>
+<p class=mut>Lights on this WiFi appear here by themselves within a few seconds.</p>
+<div id=msg role=status hidden></div></main><script>
+var $=function(i){return document.getElementById(i)},C={},fails=0,mt;
+function say(t){$('msg').textContent=t;$('msg').hidden=false;clearTimeout(mt);mt=setTimeout(function(){$('msg').hidden=true},3000)}
+function el(t,x,c){var e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e}
+function send(s,u,d){d=d||{};if(!s.self){d.host=s.host;u='/api/light'}return fetch(u,{method:'POST',headers:{'X-Tally':'1'},body:new URLSearchParams(d)}).then(function(r){return r.text().then(function(t){if(!r.ok)throw Error(t)})})
+.catch(function(e){throw Error(e instanceof TypeError?'Could not reach the light that serves this page.':e.message)})}
+function label(s){return s.name||s.host}
+function make(h){var c={a:el('article'),st:el('div',null,'st'),n:el('b'),t:el('span'),h:el('h2'),i:el('p',null,'mut'),w:el('p',null,'warn'),sel:el('select'),f:el('button','Flash this light'),o:el('a','Settings','btn')};
+for(var i=1;i<9;i++){var o=el('option','Camera '+i);o.value=i;c.sel.append(o)}
+var inn=el('div',null,'in'),l=el('label'),r=el('div',null,'row');l.append(el('span','Camera'),c.sel);r.style.marginTop='.8rem';r.append(c.f,c.o);c.st.append(c.n,c.t);inn.append(c.h,c.i,c.w,l,r);c.a.append(c.st,inn);
+c.sel.onchange=function(){var v=c.sel.value;c.want=v;c.hold=Date.now()+3000;send(c.s,'/api/config',{cam:v}).then(poll).catch(function(e){c.want=c.hold=0;say(e.message);poll()})};
+c.f.onclick=function(){send(c.s,'/api/identify').then(function(){say(label(c.s)+' is flashing blue')}).catch(function(e){say(e.message)})};return C[h]=c}
+function up(c,s){c.s=s;if(c.want){if(s.cam==c.want){say(label(s)+' is now camera '+s.cam);c.want=c.hold=0}else if(c.hold<Date.now()){say(label(s)+' did not answer. It is still camera '+s.cam+'.');c.want=0}}var gone=s.ago>8,ok=s.link=='up';
+c.st.className='st '+(gone?'gone':ok?s.tally:'');c.n.textContent=s.cam;
+c.t.textContent=gone?'Not responding':ok?{live:'LIVE',preview:'PREVIEW',off:'Standby',unknown:'Waiting'}[s.tally]:s.link=='nowifi'?'No WiFi':'No switcher';
+c.h.textContent=label(s);c.i.textContent=(s.battery<0?'Battery unknown':'Battery '+s.battery+'%'+(s.usb?', plugged in':''))+'. WiFi '+(s.rssi>-60?'strong':s.rssi>-75?'OK':'weak')+'. '+s.ip+(s.self?'. You are on this one.':'');
+var w=[];if(gone)w.push('Last heard '+(s.ago<120?s.ago+' seconds':Math.round(s.ago/60)+' minutes')+' ago. Check its power and WiFi.');else{if(s.low)w.push('Battery low. Plug it in.');if(!ok&&s.link!='nowifi')w.push('Not connected to the Osee.');if(s.updating)w.push('Installing an update.')}
+c.w.textContent=w.join(' ');c.w.hidden=!w.length;c.w.className=s.updating&&w.length==1&&!gone?'mut':'warn';
+if(document.activeElement!=c.sel&&!(c.hold>Date.now()))c.sel.value=s.cam;c.sel.disabled=gone;c.f.disabled=gone||s.tally=='live';c.o.href=s.self?'/':'http://'+s.ip+'/'}
+function poll(){return fetch('/api/lights',{cache:'no-store'}).then(function(r){return r.json()}).then(function(a){fails=0;var seen={};
+a.sort(function(x,y){return x.cam-y.cam||(x.host<y.host?-1:1)});a.forEach(function(s){seen[s.host]=1;up(C[s.host]||make(s.host),s)});
+Object.keys(C).forEach(function(h){if(!seen[h]){C[h].a.remove();delete C[h]}});
+var k=a.map(function(s){return s.host}).join();if(k!=poll.k&&!$('list').contains(document.activeElement)){poll.k=k;a.forEach(function(s){$('list').append(C[s.host].a)})}else a.forEach(function(s){if(!C[s.host].a.isConnected)$('list').append(C[s.host].a)});
+var g=a.filter(function(s){return s.ago>8}).length,l=a.filter(function(s){return s.low&&s.ago<=8}).length;
+$('note').textContent=a.length+(a.length==1?' light':' lights')+(g?', '+g+' not responding':'')+(l?', '+l+' with a low battery':'')+'.'})
+.catch(function(){if(++fails>2)$('note').textContent='Lost contact with the light that serves this page. Check your WiFi, or open this page from another light.'})}
+(function loop(){(document.hidden?Promise.resolve():poll()).then(function(){setTimeout(loop,700)})})();
+</script>)~";

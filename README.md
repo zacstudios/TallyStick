@@ -55,6 +55,8 @@ Only 2.4 GHz WiFi works.
 Open the IP address shown at the bottom left of the screen. There is no password: anyone on the same WiFi can change settings.
 
 - All 8 cameras live, and tap to choose this light's camera
+- **All lights:** `/all` shows every TallyStick on this WiFi, with its camera, tally, battery and signal, and can
+  change its camera. Works from any stick. Networks that keep devices apart (guest WiFi) hide the others
 - **Use phone as tally:** `/tally?cam=3` turns a phone into a tally light
 - **Flash this light:** shows which stick you are setting up
 - Screen name, brightness, dim in standby, LED, upside-down mounting, power saving
