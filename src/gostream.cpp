@@ -27,10 +27,10 @@ static bool toInt(JsonVariantConst v, int& out) {
   return false;
 }
 
-bool GoStream::connect(IPAddress ip) {
+bool GoStream::connect(IPAddress ip, int timeout) {
   WiFiClient c;
   stop();
-  return c.connect(ip, PORT, 1500) && adopt(c);
+  return c.connect(ip, PORT, timeout) && adopt(c);
 }
 
 bool GoStream::adopt(WiFiClient c) {

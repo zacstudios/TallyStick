@@ -12,7 +12,7 @@ class GoStream {
   static constexpr uint16_t PORT = 19010;
   static constexpr int USK = 2, DSK = 2, WIN = 8;
 
-  bool connect(IPAddress ip);
+  bool connect(IPAddress ip, int timeout = 1500);
   bool adopt(WiFiClient c);  // use an already open connection
   void loop();              // call often while connected
   void setEco(bool e) { eco_ = e; }  // ask less often; the switcher still pushes changes at once

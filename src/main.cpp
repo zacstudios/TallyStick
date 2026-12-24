@@ -15,7 +15,7 @@
 #include "peers.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.3.0"
+#define FW_VERSION "1.3.1"
 #endif
 
 struct Config {
@@ -115,8 +115,11 @@ void netTask(void*) {
     xSemaphoreGive(mtx);
     return c;
   };
+  // Where the Osee was last time. Trying that first saves the 8 second search.
+  uint32_t last = prefs.getUInt("osee", 0);
+  bool tryLast = true, guess = false;
   for (;;) {
-    if (reconnect) { reconnect = false; gs.stop(); ip = 0; fails = 0; }
+    if (reconnect) { reconnect = false; gs.stop(); ip = 0; fails = 0; tryLast = guess = false; }
     if (WiFi.status() != WL_CONNECTED) {
       gs.stop();
       report(Link::NoWifi);
@@ -126,7 +129,11 @@ void netTask(void*) {
     if (gs.alive()) {
       gs.setEco(eco);
       gs.loop();
-      if (gs.gotState()) fails = 0;
+      if (gs.gotState()) {
+        fails = 0;
+        guess = false;
+        if (!netCfg.ip && ip && ip != last) { last = ip; prefs.putUInt("osee", ip); }
+      }
       report(gs.gotState() ? Link::Up : Link::Connecting);
       delay(eco ? 15 : 5);
       continue;
@@ -145,19 +152,26 @@ void netTask(void*) {
 #endif
     Config c = report(ip ? Link::Connecting : Link::Searching);
     if (c.ip) ip = c.ip;
-    else if (!ip || fails >= 5) {
+    else if (!ip && tryLast && last && ((last ^ (uint32_t)WiFi.localIP()) & (uint32_t)WiFi.subnetMask()) == 0) {
+      ip = last;
+      tryLast = false;
+      guess = true;
+      fails = 0;
+    } else if (!ip || fails >= (guess ? 3 : 5)) {
       ip = 0;
       fails = 0;
+      guess = false;
       report(Link::Searching);
       IPAddress f;
       if (GoStream::findOnSubnet(f, reconnect)) {
         ip = f;
         Serial.printf("[osee] found %s\n", f.toString().c_str());
-      } else { delay(1000); continue; }
+      } else { tryLast = true; delay(1000); continue; }
     }
     report(Link::Connecting);
     fails++;
-    if (!gs.connect(IPAddress(ip))) delay(700);
+    // Short tries for a remembered address: the first packets after joining WiFi often get lost.
+    if (!gs.connect(IPAddress(ip), guess ? 400 : 1500)) delay(guess ? 100 : 700);
   }
 }
 
@@ -845,6 +859,7 @@ void setup() {
   web.on("/api/restart", HTTP_POST, []() { if (!allowed()) return; web.send(200, "text/plain", "ok"); restartSoon(); });
   web.on("/api/arm", HTTP_POST, handleArm);
 #ifdef TEST_GAPS
+  web.on("/api/last", HTTP_POST, []() { IPAddress a; a.fromString(web.arg("ip")); prefs.putUInt("osee", a); web.send(200, "text/plain", "ok"); });
   web.on("/api/mode", HTTP_POST, []() { updater::testMode = web.arg("m").toInt(); updater::testRest = web.arg("r").toInt(); web.send(200, "text/plain", "ok"); });
 #endif
   web.on("/api/share", HTTP_POST, []() { if (!allowed()) return; share::offer(cfg.cam); web.send(200, "text/plain", "ok"); });
