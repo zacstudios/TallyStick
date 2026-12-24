@@ -15,7 +15,7 @@
 #include "peers.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.6.2"
+#define FW_VERSION "1.6.3"
 #endif
 
 struct Config {
@@ -238,29 +238,63 @@ uint16_t bgAt(int level) {
   int r = (fadeIdx >> 5) * 255 / 7, g = (fadeIdx >> 2 & 7) * 255 / 7, b = (fadeIdx & 3) * 85;
   return lgfx::swap565(r * level / 255, g * level / 255, b * level / 255);
 }
-void pushPlain() { fadeOk = false; cv.pushSprite(0, 0); }
-void pushFrame() {
-  int level = fadeOk ? pulseLevel() : 255;
-  shownBg = bgAt(level);
-  if (level == 255) { cv.pushSprite(0, 0); return; }
-  static uint16_t lut[256], line[240];
+// The panel refreshes along its long side, but the picture is drawn sideways. Sending it row by row
+// crosses the refresh and shows as a diagonal wipe, so it is turned here and sent in refresh order,
+// starting just behind the line being refreshed. The panel itself always stays in rotation 0.
+uint32_t pushUs = 0, waitUs = 0, pushes = 0, unsynced = 0, torn = 0;
+constexpr int LINES = 344, LINE_US = 50;  // measured: 344 lines in 17.2 ms, the picture is on 40 to 279
+// The line being refreshed. The panel's answer comes in steps of two lines, with bit 7 set from step 64 up.
+int scanLine() {
+  uint32_t r = M5.Display.getPanel()->readCommand(0x45, 0, 3);
+  int v = (r >> 8 & 1) << 8 | (r >> 16 & 255);
+  return 2 * (v >= 0xC0 ? v - 0x80 : v);
+}
+int waitScan() {
+  static int fails = 0;
+  if (cv.width() != 240 || fails >= 5) return -1;  // the original StickC, or a panel that doesn't answer
+  uint32_t t = micros();
+  do {
+    int l = scanLine();
+    if (l >= 52 && l <= 200) { fails = 0; return l; }
+  } while (micros() - t < 20000);
+  fails++;
+  return -1;
+}
+void sendPicture(int level) {
+  static uint16_t lut[256], line[160];
   static bool ready = false;
   if (!ready) {
     ready = true;
     for (int i = 0; i < 256; i++) lut[i] = lgfx::color_convert<lgfx::swap565_t, lgfx::rgb332_t>(i);
   }
   uint16_t keep = lut[fadeIdx];
-  lut[fadeIdx] = shownBg;
+  if (level < 255) lut[fadeIdx] = shownBg;
   int W = cv.width(), H = cv.height();
   const uint8_t* px = (const uint8_t*)cv.getBuffer();
+  uint32_t t = micros();
+  int from = waitScan();
+  waitUs = micros() - t;
+  t = micros();
   M5.Display.startWrite();
-  M5.Display.setAddrWindow(0, 0, W, H);
-  for (int y = 0; y < H; y++, px += W) {
-    for (int x = 0; x < W; x++) line[x] = lut[px[x]];
-    M5.Display.writePixels((const lgfx::swap565_t*)line, W);
+  M5.Display.setAddrWindow(0, 0, H, W);
+  for (int i = 0; i < W; i++) {
+    const uint8_t* p = cfg.flip ? px + W - 1 - i : px + (H - 1) * W + i;
+    int step = cfg.flip ? W : -W;
+    for (int j = 0; j < H; j++, p += step) line[j] = lut[*p];
+    M5.Display.writePixels((const lgfx::swap565_t*)line, H);
   }
   M5.Display.endWrite();
+  pushUs = micros() - t;
+  pushes++;
+  if (from < 0) unsynced++;
+  else if (pushUs > uint32_t((LINES + 279 - from) * LINE_US)) torn++;  // the next refresh caught up
   lut[fadeIdx] = keep;
+}
+void pushPlain() { fadeOk = false; sendPicture(255); }
+void pushFrame() {
+  int level = fadeOk ? pulseLevel() : 255;
+  shownBg = bgAt(level);
+  sendPicture(level);
 }
 void pulseLoop() {
   if (!pulseAt) return;
@@ -690,12 +724,11 @@ void handleConfig() {
     for (char c : t) if (c < 32 || c > 126) { web.send(400, "text/plain", "The light can only show English letters."); return; }
     strlcpy(n.name, t.c_str(), sizeof(n.name));
   }
-  bool newIp = n.ip != cfg.ip, newFlip = n.flip != cfg.flip;
+  bool newIp = n.ip != cfg.ip;
   cfg = n;
   saveCfg();
   publishCfg();
   updatePower(true);
-  if (newFlip) M5.Display.setRotation(cfg.flip ? 3 : 1);
   if (newIp) reconnect = true;
   redraw = true;
   web.send(200, "text/plain", "ok");
@@ -749,11 +782,11 @@ void handleUpdateDone() {
 
 // What the hardware is really showing, for checking without seeing it.
 void handleDebug() {
-  char b[260];
-  auto p = M5.Display.readPixelRGB(4, 20);
+  char b[340];
+  auto p = cfg.flip ? M5.Display.readPixelRGB(20, cv.width() - 5) : M5.Display.readPixelRGB(cv.height() - 21, 4);
   auto c = cv.readPixelRGB(4, 20);
-  snprintf(b, sizeof(b), "panel rgb %d,%d,%d\ndrawn rgb %d,%d,%d\nled lit %d\nusb %.0f mA, battery %.0f mA, cpu %u MHz, heap %u\n", p.r, p.g, p.b, c.r, c.g, c.b, hasLed ? digitalRead(LED_PIN) == ledHigh : -1,
-           M5.Power.getType() == m5::Power_Class::pmic_axp192 ? M5.Power.Axp192.getVBUSCurrent() : -1.0f, (float)M5.Power.getBatteryCurrent(), getCpuFrequencyMhz(), ESP.getFreeHeap());
+  snprintf(b, sizeof(b), "panel rgb %d,%d,%d\ndrawn rgb %d,%d,%d\nled lit %d\nusb %.0f mA, battery %.0f mA, cpu %u MHz, heap %u\npicture %u us, wait %u us, %u drawn, %u unsynced, %u torn\n", p.r, p.g, p.b, c.r, c.g, c.b, hasLed ? digitalRead(LED_PIN) == ledHigh : -1,
+           M5.Power.getType() == m5::Power_Class::pmic_axp192 ? M5.Power.Axp192.getVBUSCurrent() : -1.0f, (float)M5.Power.getBatteryCurrent(), getCpuFrequencyMhz(), ESP.getFreeHeap(), pushUs, waitUs, pushes, unsynced, torn);
   web.send(200, "text/plain", b);
 }
 String esc(const String& in) {  // network names come from strangers' routers
@@ -1035,7 +1068,7 @@ void setup() {
   c.internal_spk = false;  // the buzzer is driven directly
   M5.begin(c);
   setCpuFrequencyMhz(80);  // plenty for this; the updater uses 160 while it works
-  M5.Display.setRotation(1);
+  M5.Display.setRotation(0);
   auto bd = M5.getBoard();
   ledHigh = bd == m5::board_t::board_M5StickCPlus2;
   if (ledHigh) LED_PIN = 19;
@@ -1043,7 +1076,7 @@ void setup() {
   hasBuzzer = ledHigh || bd == m5::board_t::board_M5StickCPlus;
   if (hasLed) { pinMode(LED_PIN, OUTPUT); setLed(false); }
   cv.setColorDepth(8);  // half the memory of 16; updates need every bit of it
-  cv.createSprite(M5.Display.width(), M5.Display.height());
+  cv.createSprite(M5.Display.height(), M5.Display.width());
   Serial.printf("\n[tally] board %d, screen %dx%d\n", (int)M5.getBoard(), cv.width(), cv.height());
 
   prefs.begin("oseetally");
@@ -1059,7 +1092,6 @@ void setup() {
   cfg.flip = prefs.getBool("flip", false);
   cfg.eco = prefs.getUChar("eco", 1);
   if (prefs.isKey("name")) prefs.getString("name", cfg.name, sizeof(cfg.name));
-  if (cfg.flip) M5.Display.setRotation(3);
   M5.Display.setBrightness(cfg.bright);
 
   bool portal = prefs.getBool("portal", false);
