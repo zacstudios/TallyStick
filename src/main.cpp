@@ -1,0 +1,892 @@
+// Hub-free tally light: M5StickC / StickC Plus <-> OSEE GoStream over WiFi.
+#include <M5Unified.h>
+#include <WiFi.h>
+#include <DNSServer.h>
+#include <esp_wifi.h>
+#include <WebServer.h>
+#include <ESPmDNS.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include <Update.h>
+#include "gostream.h"
+#include "pages.h"
+#include "updater.h"
+#include "share.h"
+
+#ifndef FW_VERSION
+#define FW_VERSION "1.2.0"
+#endif
+
+struct Config {
+  uint8_t cam = 1, numbering = NUM_AUTO, bright = 160;
+  bool keys = true;
+  uint32_t ip = 0;  // 0 = find automatically
+  bool dim = false, led = true, flip = false;
+  char name[17] = "";
+  uint8_t eco = 1;  // power saving: 0 never, 1 on battery, 2 always
+} cfg;
+
+enum class Link : uint8_t { NoWifi, Searching, Connecting, Up };
+struct Status {
+  Link link = Link::NoWifi;
+  Tally tally = Tally::Unknown;
+  Tally all[8] = {};
+  bool zero = false;
+  int pgm = -1, pvw = -1;
+  uint32_t ip = 0;
+  char ver[16] = "";
+};
+
+Preferences prefs;
+WebServer web(80);
+M5Canvas cv(&M5.Display);
+SemaphoreHandle_t mtx;
+Status shared;   // guarded by mtx
+Config netCfg;   // copy used by the network task, guarded by mtx
+volatile bool reconnect = false;
+String host;
+uint32_t selectUntil = 0;
+bool redraw = true;
+uint32_t identUntil = 0;
+enum class Ota : uint8_t { No, Wait, Ok };  // web updates need a button press on the light
+Ota ota = Ota::No;
+uint32_t otaUntil = 0;
+bool otaOnline = false;  // approve a GitHub update rather than an uploaded file
+bool booting = true;
+
+// ---------- power ----------
+// The Plus2 has no way to sense USB power, so there it counts as running on battery.
+struct Batt { int level = -1; bool usb = false; } batt;
+volatile bool eco = false;
+void updatePower(bool force = false) {
+  static uint32_t last = 0;
+  if (!force && last && millis() - last < 3000) return;
+  last = millis() | 1;
+  batt.level = M5.Power.getBatteryLevel();
+  int v = M5.Power.getVBUSVoltage();
+  batt.usb = v > 4000;
+  bool e = (cfg.eco == 2 || (cfg.eco == 1 && !batt.usb));
+  eco = e;  // WiFi sleep was measured too: no saving, twice the delay
+}
+bool lowBatt() { return !batt.usb && batt.level >= 0 && batt.level <= 15; }
+
+void saveCfg() {
+  prefs.putUChar("cam", cfg.cam);
+  prefs.putUChar("num", cfg.numbering);
+  prefs.putUChar("bri", cfg.bright);
+  prefs.putBool("keys", cfg.keys);
+  prefs.putUInt("ip", cfg.ip);
+  prefs.putBool("dim", cfg.dim);
+  prefs.putBool("led", cfg.led);
+  prefs.putBool("flip", cfg.flip);
+  prefs.putString("name", cfg.name);
+  prefs.putUChar("eco", cfg.eco);
+}
+void publishCfg() {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  netCfg = cfg;
+  xSemaphoreGive(mtx);
+}
+Status readStatus() {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  Status s = shared;
+  xSemaphoreGive(mtx);
+  return s;
+}
+
+// ---------- network task: everything that can block lives here ----------
+void netTask(void*) {
+  static GoStream gs;
+  gs.stop();
+  uint32_t ip = 0;
+  int fails = 0;
+  auto report = [&](Link l) {
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    Config c = netCfg;
+    shared.link = l;
+    shared.ip = ip;
+    shared.pgm = gs.pgm();
+    shared.pvw = gs.pvw();
+    strlcpy(shared.ver, gs.version().c_str(), sizeof(shared.ver));
+    for (int i = 0; i < 8; i++) shared.all[i] = l == Link::Up ? gs.tallyFor(i + 1, c.numbering, c.keys) : Tally::Unknown;
+    shared.tally = shared.all[c.cam - 1];
+    shared.zero = gs.zeroBased(c.numbering);
+    xSemaphoreGive(mtx);
+    return c;
+  };
+  for (;;) {
+    if (reconnect) { reconnect = false; gs.stop(); ip = 0; fails = 0; }
+    if (WiFi.status() != WL_CONNECTED) {
+      gs.stop();
+      report(Link::NoWifi);
+      delay(200);
+      continue;
+    }
+    if (gs.alive()) {
+      gs.setEco(eco);
+      gs.loop();
+      if (gs.gotState()) fails = 0;
+      report(gs.gotState() ? Link::Up : Link::Connecting);
+      delay(eco ? 15 : 5);
+      continue;
+    }
+#ifdef TEST_LISTEN
+    // Bench test only: the simulator dials in (tools/fake_osee.py --connect).
+    {
+      static WiFiServer srv(GoStream::PORT);
+      static bool begun = false;
+      if (!begun) { srv.begin(); begun = true; }
+      bool got = false;
+      for (uint32_t t = millis(); millis() - t < 12000 && !got && !reconnect; delay(20))
+        if (WiFiClient cl = srv.available()) got = gs.adopt(cl);
+      if (got) continue;
+    }
+#endif
+    Config c = report(ip ? Link::Connecting : Link::Searching);
+    if (c.ip) ip = c.ip;
+    else if (!ip || fails >= 5) {
+      ip = 0;
+      fails = 0;
+      report(Link::Searching);
+      IPAddress f;
+      if (GoStream::findOnSubnet(f, reconnect)) {
+        ip = f;
+        Serial.printf("[osee] found %s\n", f.toString().c_str());
+      } else { delay(1000); continue; }
+    }
+    report(Link::Connecting);
+    fails++;
+    if (!gs.connect(IPAddress(ip))) delay(700);
+  }
+}
+
+// ---------- screen ----------
+// The StickC Plus backlight is completely dark below about 60.
+constexpr int MIN_BRIGHT = 70, DIM_LEVEL = 80;
+// Red LED: GPIO 10 lit when low (StickC, StickC Plus), GPIO 19 lit when high (Plus2).
+int LED_PIN = 10;
+bool hasLed = false, ledHigh = false;
+void setLed(bool on) {
+  if (hasLed) digitalWrite(LED_PIN, on == ledHigh ? HIGH : LOW);
+}
+
+void draw(const Status& s) {
+  uint16_t bg = TFT_BLACK, fg = TFT_WHITE;
+  const char* label = "";
+  switch (s.link) {
+    case Link::NoWifi: bg = 0x0010; label = "NO WIFI"; break;
+    case Link::Searching: bg = 0x0010; label = "FINDING OSEE"; break;
+    case Link::Connecting: bg = 0x0010; label = "NO SWITCHER"; break;
+    case Link::Up:
+      if (s.tally == Tally::Live) { bg = TFT_RED; label = "LIVE"; }
+      else if (s.tally == Tally::Preview) { bg = TFT_GREEN; fg = TFT_BLACK; label = "PREVIEW"; }
+      else if (s.tally == Tally::Off) { fg = 0xC618; label = "STANDBY"; }
+      else { bg = 0x0010; label = "WAITING"; }
+  }
+  M5.Display.setBrightness((cfg.dim || eco) && s.link == Link::Up && s.tally == Tally::Off && !selectUntil && ota == Ota::No ? min<int>(cfg.bright, DIM_LEVEL) : cfg.bright);
+  if (identUntil && s.tally != Tally::Live) {  // never red or green, so it can't be mistaken for tally
+    bg = (millis() / 250) & 1 ? TFT_BLUE : TFT_WHITE;
+    fg = bg == TFT_BLUE ? TFT_WHITE : TFT_BLACK;
+    label = "THIS ONE";
+  }
+  bool sel = selectUntil != 0;
+  if (sel) { bg = 0xFD20; fg = TFT_BLACK; label = "SET CAMERA"; }
+  int W = cv.width(), H = cv.height();
+  cv.fillScreen(bg);
+  cv.setTextColor(fg);
+  cv.setTextDatum(middle_center);
+  cv.setFont(&fonts::Font7);
+  cv.setTextSize(H >= 120 ? 1.5f : 0.9f);
+  cv.drawNumber(cfg.cam, W / 2, H * (cfg.name[0] ? 0.43 : 0.38));
+  cv.setTextSize(1);
+  cv.setFont(H >= 120 ? &fonts::FreeSansBold18pt7b : &fonts::FreeSansBold9pt7b);
+  if (cv.textWidth(label) > W - 6) cv.setFont(&fonts::FreeSansBold12pt7b);
+  if (cv.textWidth(label) > W - 6) cv.setFont(&fonts::FreeSansBold9pt7b);
+  cv.drawString(label, W / 2, H * (cfg.name[0] ? 0.82 : 0.78));
+  if (cfg.name[0]) {
+    if (H >= 120) cv.setFont(&fonts::Font2); else cv.setFont(&fonts::Font0);
+    cv.setTextDatum(top_center);
+    cv.drawString(cfg.name, W / 2, 0);
+  }
+  cv.setFont(&fonts::Font0);
+  cv.setTextDatum(bottom_left);
+  cv.drawString(WiFi.localIP().toString(), 2, H - 1);
+  cv.setTextDatum(bottom_right);
+  if (batt.level >= 0) {
+    // Battery icon. When low it blinks and swaps to LOW BATTERY text.
+    int w = 22, h = 10, x = W - w - 5, y = H - h - 2;
+    bool low = lowBatt(), blink = low && ((millis() / 500) & 1);
+    if (!blink) {
+      cv.drawRect(x, y, w, h, fg);
+      cv.fillRect(x + w, y + 3, 2, h - 6, fg);
+      int f = (w - 4) * batt.level / 100;
+      cv.fillRect(x + 2, y + 2, f > 1 ? f : 1, h - 4, fg);
+      if (batt.usb) {  // bolt
+        int cx = x + w / 2;
+        cv.fillTriangle(cx + 2, y - 1, cx - 5, y + 6, cx + 1, y + 6, bg);
+        cv.fillTriangle(cx - 2, y + h, cx + 5, y + 3, cx - 1, y + 3, bg);
+        cv.drawLine(cx + 2, y, cx - 2, y + h - 1, fg);
+      }
+    }
+    cv.drawString(low ? "LOW BATTERY " + String(batt.level) + "%" : String(batt.level) + "%", x - 3, H - 2);
+  }
+  cv.pushSprite(0, 0);
+  setLed(cfg.led && s.link == Link::Up && s.tally == Tally::Live);
+}
+
+void message(const String& a, const String& b, const String& c, const String& d) {
+  cv.fillScreen(0x0010);
+  cv.setTextColor(TFT_WHITE);
+  cv.setTextDatum(top_left);
+  if (cv.height() >= 120) cv.setFont(&fonts::Font2); else cv.setFont(&fonts::Font0);
+  int y = 4, st = cv.height() / 4 - 1;
+  for (auto& l : {a, b, c, d}) { cv.drawString(l, 4, y); y += st; }
+  cv.pushSprite(0, 0);
+}
+
+// ---------- boot screen ----------
+// Drawn like a device self-test: one line per step, ticked off as it completes.
+void bootScreen(int step, const String& detail = "") {
+  static const char* names[] = {"WiFi", "Osee", "Tally"};
+  static String done[3];
+  if (step > 0 && step <= 3 && detail.length()) done[step - 1] = detail;
+  int W = cv.width(), H = cv.height();
+  bool big = H >= 120;
+  const uint16_t dim = 0x7BEF, acc = 0x2D7F;
+  cv.fillScreen(TFT_BLACK);
+  cv.setTextSize(1);
+  // mark: a light with a ring
+  int r = big ? 13 : 8, cx = r + 8, cy = r + (big ? 9 : 5);
+  cv.fillCircle(cx, cy, r, acc);
+  cv.fillCircle(cx, cy, r - 3, TFT_BLACK);
+  cv.fillCircle(cx, cy, r - 6 > 2 ? r - 6 : 3, TFT_WHITE);
+  cv.setTextDatum(middle_left);
+  cv.setTextColor(TFT_WHITE);
+  if (big) cv.setFont(&fonts::FreeSansBold12pt7b); else cv.setFont(&fonts::FreeSansBold9pt7b);
+  cv.drawString("TallyStick", cx + r + 8, cy);
+  cv.setFont(&fonts::Font0);
+  cv.setTextDatum(middle_right);
+  cv.setTextColor(dim);
+  cv.drawString("v" FW_VERSION, W - 4, cy);
+  int y = cy + r + (big ? 8 : 4);
+  cv.drawFastHLine(0, y, W, 0x39E7);
+  int lh = big ? 22 : 13;
+  y += lh / 2 + (big ? 6 : 3);
+  if (big) cv.setFont(&fonts::Font2);
+  for (int i = 0; i < 3; i++, y += lh) {
+    bool ok = i < step, now = i == step;
+    if (ok) {
+      for (int t = 0; t < 2; t++) {
+        cv.drawLine(9, y + t, 12, y + 3 + t, acc);
+        cv.drawLine(12, y + 3 + t, 18, y - 4 + t, acc);
+      }
+    } else if (now) cv.fillCircle(13, y, (millis() / 300) & 1 ? 4 : 2, TFT_WHITE);
+    else cv.drawCircle(13, y, 3, 0x39E7);
+    cv.setTextDatum(middle_left);
+    cv.setTextColor(ok || now ? TFT_WHITE : dim);
+    cv.drawString(names[i], 28, y);
+    cv.setTextDatum(middle_right);
+    cv.setTextColor(dim);
+    String d = ok ? done[i] : now ? (i == 0 ? String("joining") : i == 1 ? String("finding") : String("starting")) : String();
+    while (d.length() > 3 && cv.textWidth(d) > W - 90) d.remove(d.length() - 1);
+    cv.drawString(d, W - 6, y);
+  }
+  int bw = W - 16, by = H - (big ? 9 : 6);
+  cv.fillRect(8, by, bw, 3, 0x39E7);
+  cv.fillRect(8, by, bw * (step + 1) / 4, 3, acc);
+  cv.pushSprite(0, 0);
+}
+
+// ---------- web ----------
+// Changes need a header that other websites can't send to us.
+bool allowed() {
+  if (web.hasHeader("X-Tally")) return true;
+  web.send(403, "text/plain", "Use the light's own page.");
+  return false;
+}
+void handleState() {
+  static const char* tn[] = {"unknown", "off", "preview", "live"};
+  static const char* ln[] = {"nowifi", "searching", "connecting", "up"};
+  static const char* on[] = {"no", "wait", "ok"};
+  Status s = readStatus();
+  JsonDocument d;
+  d["link"] = ln[(int)s.link];
+  d["tally"] = tn[(int)s.tally];
+  for (auto t : s.all) d["cams"].add(tn[(int)t]);
+  d["pgm"] = s.pgm;
+  d["pvw"] = s.pvw;
+  d["zero"] = s.zero;
+  d["osee"] = s.ip ? IPAddress(s.ip).toString() : String();
+  d["ver"] = s.ver;
+  d["cam"] = cfg.cam;
+  d["name"] = cfg.name;
+  d["bright"] = cfg.bright;
+  d["dim"] = cfg.dim;
+  d["led"] = cfg.led;
+  d["flip"] = cfg.flip;
+  d["keys"] = cfg.keys;
+  d["num"] = cfg.numbering;
+  d["ip"] = cfg.ip ? IPAddress(cfg.ip).toString() : String();
+  d["ssid"] = WiFi.SSID();
+  d["rssi"] = WiFi.RSSI();
+  d["self"] = WiFi.localIP().toString();
+  d["host"] = host;
+  d["battery"] = batt.level;
+  d["usb"] = batt.usb;
+  d["low"] = lowBatt();
+  d["eco"] = cfg.eco;
+  d["saving"] = (bool)eco;
+  d["uptime"] = millis() / 1000;
+  d["fw"] = FW_VERSION;
+  static const char* sn[] = {"off", "waiting", "confirm", "sent", "failed"};
+  d["share"] = sn[(int)share::state()];
+  d["model"] = ledHigh ? "StickC Plus2" : M5.getBoard() == m5::board_t::board_M5StickCPlus ? "StickC Plus" : "StickC";
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: case ESP_RST_EXT: d["reset"] = "power or USB"; break;
+    case ESP_RST_SW: d["reset"] = "requested"; break;
+    case ESP_RST_BROWNOUT: d["reset"] = "low power"; break;
+    default: d["reset"] = "fault"; break;
+  }
+  d["update"] = on[(int)ota];
+  static const char* un[] = {"idle", "checking", "current", "available", "installing", "ready", "failed"};
+  auto u = updater::info();
+  d["online"] = un[(int)u.state];
+  d["latest"] = u.latest;
+  d["percent"] = u.percent;
+  d["uperr"] = u.error;
+  String o;
+  serializeJson(d, o);
+  web.send(200, "application/json", o);
+}
+// Only the settings that are sent get changed.
+void handleConfig() {
+  if (!allowed()) return;
+  Config n = cfg;
+  auto num = [&](const char* k, int lo, int hi, uint8_t& out) {
+    if (web.hasArg(k)) out = constrain(web.arg(k).toInt(), lo, hi);
+  };
+  auto flag = [&](const char* k, bool& out) { if (web.hasArg(k)) out = web.arg(k) == "1"; };
+  num("cam", 1, 8, n.cam);
+  num("num", 0, 2, n.numbering);
+  num("bright", MIN_BRIGHT, 255, n.bright);
+  num("eco", 0, 2, n.eco);
+  flag("keys", n.keys);
+  flag("dim", n.dim);
+  flag("led", n.led);
+  flag("flip", n.flip);
+  if (web.hasArg("ip")) {
+    String t = web.arg("ip");
+    t.trim();
+    IPAddress ip;
+    if (t.length() && !ip.fromString(t)) { web.send(400, "text/plain", "That IP address isn't valid."); return; }
+    n.ip = t.length() ? (uint32_t)ip : 0;
+  }
+  if (web.hasArg("name")) {
+    String t = web.arg("name");
+    t.trim();
+    for (char c : t) if (c < 32 || c > 126) { web.send(400, "text/plain", "The light can only show English letters."); return; }
+    strlcpy(n.name, t.c_str(), sizeof(n.name));
+  }
+  bool newIp = n.ip != cfg.ip, newFlip = n.flip != cfg.flip;
+  cfg = n;
+  saveCfg();
+  publishCfg();
+  updatePower(true);
+  if (newFlip) M5.Display.setRotation(cfg.flip ? 3 : 1);
+  if (newIp) reconnect = true;
+  redraw = true;
+  web.send(200, "text/plain", "ok");
+}
+void restartSoon() {
+  delay(500);
+  ESP.restart();
+}
+void handleArm() {
+  if (!allowed()) return;
+  if (readStatus().tally == Tally::Live) { web.send(409, "text/plain", "This camera is live. Update when it's off air."); return; }
+#ifdef TEST_LISTEN
+  ota = Ota::Ok;
+#else
+  ota = Ota::Wait;
+#endif
+  otaOnline = web.arg("from") == "github";
+  if (otaOnline && updater::info().state != updater::State::Available) {
+    ota = Ota::No;
+    web.send(409, "text/plain", "There is no update to install.");
+    return;
+  }
+  otaUntil = millis() + 30000;
+  redraw = true;
+  web.send(200, "text/plain", "ok");
+}
+bool otaRunning = false;
+void handleUpload() {
+  HTTPUpload& u = web.upload();
+  if (u.status == UPLOAD_FILE_START) {
+    otaRunning = ota == Ota::Ok && !otaOnline && !updater::busy() && web.hasHeader("X-Tally") && Update.begin(UPDATE_SIZE_UNKNOWN);
+    ota = Ota::No;
+    if (otaRunning) message("Updating...", "", "Keep powered on", "");
+  } else if (u.status == UPLOAD_FILE_WRITE && otaRunning) {
+    if (Update.write(u.buf, u.currentSize) != u.currentSize) { Update.abort(); otaRunning = false; }
+  } else if (u.status == UPLOAD_FILE_END && otaRunning) {
+    otaRunning = Update.end(true);
+  } else if (u.status == UPLOAD_FILE_ABORTED && otaRunning) {
+    Update.abort();
+    otaRunning = false;
+  }
+}
+void handleUpdateDone() {
+  redraw = true;
+  if (!otaRunning) { web.send(400, "text/plain", "Update failed: not approved, or not a firmware file. The old firmware is still running."); return; }
+  otaRunning = false;
+  web.send(200, "text/plain", "ok");
+  restartSoon();
+}
+
+// What the hardware is really showing, for checking without seeing it.
+void handleDebug() {
+  char b[260];
+  auto p = M5.Display.readPixelRGB(4, 20);
+  auto c = cv.readPixelRGB(4, 20);
+  snprintf(b, sizeof(b), "panel rgb %d,%d,%d\ndrawn rgb %d,%d,%d\nled lit %d\nusb %.0f mA, battery %.0f mA, cpu %u MHz, heap %u\n", p.r, p.g, p.b, c.r, c.g, c.b, hasLed ? digitalRead(LED_PIN) == ledHigh : -1,
+           M5.Power.getType() == m5::Power_Class::pmic_axp192 ? M5.Power.Axp192.getVBUSCurrent() : -1.0f, (float)M5.Power.getBatteryCurrent(), getCpuFrequencyMhz(), ESP.getFreeHeap());
+  web.send(200, "text/plain", b);
+}
+String esc(const String& in) {  // network names come from strangers' routers
+  String o;
+  for (char c : in) {
+    if (c == '&') o += "&amp;";
+    else if (c == '<') o += "&lt;";
+    else if (c == '>') o += "&gt;";
+    else if (c == '"') o += "&quot;";
+    else if (c == '\'') o += "&#39;";
+    else o += c;
+  }
+  return o;
+}
+// The one WiFi page, used both on the network and in setup mode.
+bool inPortal = false;
+String netList;
+void scanNets() {
+  int n = WiFi.scanNetworks();  // strongest first
+  netList = "";
+  for (int i = 0; i < n; i++) {
+    String name = WiFi.SSID(i);
+    bool dup = !name.length();
+    for (int j = 0; j < i && !dup; j++) dup = WiFi.SSID(j) == name;
+    if (dup) continue;
+    int r = WiFi.RSSI(i);
+    bool open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    netList += "<button type=button class=n data-o=" + String(open ? 1 : 0) + " data-s=\"" + esc(name) + "\">" + esc(name) + "<small>" +
+               (r > -60 ? "Strong" : r > -75 ? "OK" : "Weak") + (open ? ", no password" : "") + "</small></button>";
+  }
+  WiFi.scanDelete();
+}
+void handleWifi() {
+  if (!inPortal || web.hasArg("again") || !netList.length()) scanNets();
+  String h = F("<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Tally light WiFi</title><style>");
+  h += FPSTR(CSS);
+  h += F(".n{display:flex;justify-content:space-between;text-align:left;margin:.5rem 0}#b button{margin-top:.6rem}</style><main><h1>Tally light WiFi</h1>");
+  if (prefs.isKey("wfail")) h += "<p class=bad>Couldn't join <b>" + esc(prefs.getString("wfail")) + "</b>. Check the password and try again.</p>";
+  h += F("<section id=a><h2>Tap your network</h2>");
+  h += netList.length() ? netList : String("<p>No networks found.</p>");
+  h += F("<p><a href='/wifi?again=1'>Scan again</a></p></section>"
+    "<form id=b method=post action=/wifi hidden><section><h2 id=t></h2><input type=hidden name=s id=s>"
+    "<div id=w><input type=password name=p id=p maxlength=63 placeholder=Password autocomplete=off autocapitalize=off autocorrect=off>"
+    "<label class=c><input type=checkbox id=v>Show password</label></div>"
+    "<button class=go>Join</button><button type=button id=k>Back</button></section></form>");
+  if (!inPortal) h += F("<p><a href=/>Back to settings</a></p>");
+  h += F("</main><script>"
+    "var g=function(i){return document.getElementById(i)};document.querySelectorAll('.n').forEach(function(e){e.onclick=function(){"
+    "g('s').value=e.dataset.s;g('t').textContent=e.dataset.s;var o=e.dataset.o=='1';g('w').hidden=o;g('p').required=!o;g('p').minLength=o?0:8;g('p').value='';"
+    "g('a').hidden=true;g('b').hidden=false;if(!o)g('p').focus()}});"
+    "g('v').onchange=function(){g('p').type=this.checked?'text':'password'};g('k').onclick=function(){g('b').hidden=true;g('a').hidden=false}</script>");
+  web.send(200, "text/html", h);
+}
+void handleJoin() {
+  String s = web.arg("s"), p = web.arg("p");
+  if (!s.length() || s.length() > 32 || p.length() > 63 || (p.length() && p.length() < 8)) {
+    web.send(400, "text/plain", "WiFi passwords have at least 8 characters. Go back and try again.");
+    return;
+  }
+  prefs.putString("trys", s);
+  prefs.putString("tryp", p);
+  prefs.putBool("tryPortal", inPortal);
+  web.send(200, "text/html", "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><body style='font:18px system-ui;margin:2em'><h2>Joining " + esc(s) +
+    "...</h2><p>You're done here. Watch the light's screen.</p>");
+  delay(700);
+  ESP.restart();
+}
+
+// ---------- WiFi ----------
+// Networks that have worked before, newest first, so one light can move between venues.
+constexpr int MAX_NETS = 4;
+String saved(char kind, int i) {
+  String k = String(kind) + i;
+  return prefs.isKey(k.c_str()) ? prefs.getString(k.c_str()) : String();
+}
+void rememberNetwork() {
+  String ss[MAX_NETS + 1], pw[MAX_NETS + 1];
+  ss[0] = WiFi.SSID();
+  pw[0] = WiFi.psk();
+  if (!ss[0].length() || (saved('s', 0) == ss[0] && saved('p', 0) == pw[0])) return;
+  int n = 1;
+  for (int i = 0; i < MAX_NETS; i++) {
+    String s = saved('s', i);
+    if (!s.length() || s == ss[0]) continue;
+    ss[n] = s;
+    pw[n++] = saved('p', i);
+  }
+  for (int i = 0; i < min(n, MAX_NETS); i++) {
+    prefs.putString(("s" + String(i)).c_str(), ss[i]);
+    prefs.putString(("p" + String(i)).c_str(), pw[i]);
+  }
+}
+
+void requestPortal() {
+  prefs.putBool("portal", true);
+  ESP.restart();
+}
+
+bool waitWifi(uint32_t ms) {
+  for (uint32_t t = millis(); millis() - t < ms; delay(20)) {
+    M5.update();
+    static uint32_t f = 0;
+    if (millis() - f > 150) { f = millis(); bootScreen(0); }
+    if (M5.BtnB.pressedFor(3000)) requestPortal();
+    if (WiFi.status() == WL_CONNECTED) return true;
+  }
+  return false;
+}
+
+void showCode(const char* hint) {
+  char c[5];
+  snprintf(c, sizeof(c), "%04d", share::code());
+  int W = cv.width(), H = cv.height();
+  cv.fillScreen(0x0010);
+  cv.setTextColor(TFT_WHITE);
+  cv.setTextDatum(middle_center);
+  if (H >= 120) cv.setFont(&fonts::Font2); else cv.setFont(&fonts::Font0);
+  cv.setTextSize(1);
+  cv.drawString("Same code on both sticks?", W / 2, H * 0.12);
+  cv.drawString(hint, W / 2, H * 0.88);
+  cv.setFont(&fonts::Font7);
+  cv.setTextSize(H >= 120 ? 1.2f : 0.8f);
+  cv.drawString(c, W / 2, H * 0.5);
+  cv.setTextSize(1);
+  cv.pushSprite(0, 0);
+}
+
+// Setup mode: scan the QR code and the page opens by itself. Ends in a restart.
+void runPortal(const String& ap) {
+  String pass = String(10000000 + esp_random() % 90000000);  // shown on screen only
+  bool haveSaved = saved('s', 0).length();
+  message("TallyStick", "Looking for WiFi...", "", "");
+  inPortal = true;
+  scanNets();
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(ap.c_str(), pass.c_str());
+  delay(100);
+  DNSServer dns;
+  dns.start(53, "*", WiFi.softAPIP());
+  web.on("/", HTTP_GET, handleWifi);
+  web.on("/wifi", HTTP_GET, handleWifi);
+  web.on("/wifi", HTTP_POST, handleJoin);
+  web.onNotFound([]() {  // makes phones pop the page up
+    web.sendHeader("Location", "http://192.168.4.1/");
+    web.send(302, "text/plain", "");
+  });
+  web.begin();
+  Serial.println("[wifi] setup portal open");
+
+  int H = cv.height(), q = H - 8, y = 4;
+  cv.fillScreen(0x0010);
+  cv.setTextColor(TFT_WHITE);
+  cv.setTextDatum(top_left);
+  if (H >= 120) cv.setFont(&fonts::Font2); else cv.setFont(&fonts::Font0);
+  for (auto& l : {String("Scan to join"), ap, String("Password:"), pass, String("then open"), String("192.168.4.1")}) {
+    cv.drawString(l, 3, y);
+    y += H / 6 - 1;
+  }
+  cv.fillRect(cv.width() - q - 6, 2, q + 4, q + 4, TFT_WHITE);
+  cv.qrcode("WIFI:T:WPA;S:" + ap + ";P:" + pass + ";;", cv.width() - q - 4, 4, q);
+  cv.pushSprite(0, 0);
+
+  // Also look for a stick that is sharing its WiFi, unless a phone is using this one.
+  uint32_t idle = millis(), hopAt = 0, burst = millis();
+  bool codeShown = false;
+  share::listen();
+  for (;;) {
+    share::loop();
+    share::Wifi w;
+    if (share::received(w)) {
+      prefs.putString("trys", w.ssid);
+      prefs.putString("tryp", w.pass);
+      prefs.putBool("tryPortal", true);
+      if (!prefs.isKey("cam")) prefs.putUChar("cam", w.cam % 8 + 1);  // a new stick takes the next camera
+      Serial.printf("[share] received WiFi %s\n", w.ssid);
+      message("WiFi received", w.ssid, "", "Restarting...");
+      delay(1200);
+      ESP.restart();
+    }
+    if (share::code() >= 0) {
+      if (!codeShown) { codeShown = true; Serial.printf("[share] code %04d\n", share::code()); showCode("Check the other stick"); }
+      idle = millis();
+    } else if (codeShown) ESP.restart();
+    else if (!WiFi.softAPgetStationNum() && millis() - burst < 4000) {
+      if (millis() - hopAt > 150) { hopAt = millis(); share::hop(); }
+    } else if (millis() - burst > 10000) burst = millis();
+    dns.processNextRequest();
+    web.handleClient();
+    if (WiFi.softAPgetStationNum()) idle = millis();
+    if (haveSaved && millis() - idle > 300000) ESP.restart();  // nobody came: back to normal
+    delay(2);
+  }
+}
+
+void startWifi(bool forcePortal) {
+  uint8_t m[6];
+  WiFi.mode(WIFI_STA);
+  WiFi.macAddress(m);
+  char id[5];
+  snprintf(id, sizeof(id), "%02x%02x", m[4], m[5]);
+  host = String("tallystick-") + id;
+  WiFi.setHostname(host.c_str());
+
+  wifi_config_t wc = {};
+  esp_wifi_get_config(WIFI_IF_STA, &wc);
+  if (forcePortal || (!wc.sta.ssid[0] && !saved('s', 0).length() && !prefs.isKey("trys"))) {
+    runPortal("TallyStick-" + String(id));
+  } else {
+    bootScreen(0);
+    bool joined = false;
+    if (prefs.isKey("trys")) {  // chosen on the /wifi page; tried once
+      String s = prefs.getString("trys"), p = prefs.getString("tryp", "");
+      prefs.remove("trys");
+      prefs.remove("tryp");
+      bool fromPortal = prefs.getBool("tryPortal", false);
+      WiFi.begin(s.c_str(), p.c_str());
+      joined = waitWifi(20000);
+      if (joined) { if (prefs.isKey("wfail")) prefs.remove("wfail"); }
+      else {
+        Serial.println("[wifi] could not join the new network, going back");
+        prefs.putString("wfail", s);
+        message("Could not join", s, "Wrong password?", "");
+        delay(2500);
+        if (fromPortal || !saved('s', 0).length()) requestPortal();
+        WiFi.disconnect();
+        if (saved('s', 0).length()) WiFi.begin(saved('s', 0).c_str(), saved('p', 0).c_str());
+      }
+    } else WiFi.begin();  // last network used
+    while (!joined && !waitWifi(10000)) {
+      Serial.printf("[wifi] not joined (status %d), looking for saved networks\n", (int)WiFi.status());
+      WiFi.disconnect();
+      int found = WiFi.scanNetworks();
+      bool ok = false;
+      for (int k = 0; k < MAX_NETS && !ok; k++) {
+        String s = saved('s', k);
+        for (int i = 0; s.length() && i < found && !ok; i++)
+          if (WiFi.SSID(i) == s) {
+            WiFi.begin(s.c_str(), saved('p', k).c_str());
+            ok = waitWifi(12000);
+            break;
+          }
+      }
+      WiFi.scanDelete();
+      if (ok) break;
+      WiFi.begin();
+    }
+  }
+  rememberNetwork();
+  WiFi.setAutoReconnect(true);
+  WiFi.setSleep(WIFI_PS_NONE);  // keeps tally delay low
+  Serial.printf("[wifi] connected to %s, %s  http://%s.local  gateway %s  bssid %s  %d dBm\n", WiFi.SSID().c_str(),
+                WiFi.localIP().toString().c_str(), host.c_str(), WiFi.gatewayIP().toString().c_str(), WiFi.BSSIDstr().c_str(), WiFi.RSSI());
+}
+
+void setup() {
+  auto c = M5.config();
+  c.serial_baudrate = 115200;
+  M5.begin(c);
+  setCpuFrequencyMhz(80);  // plenty for this; set once, because changing it later drops WiFi
+  M5.Display.setRotation(1);
+  auto bd = M5.getBoard();
+  ledHigh = bd == m5::board_t::board_M5StickCPlus2;
+  if (ledHigh) LED_PIN = 19;
+  hasLed = ledHigh || bd == m5::board_t::board_M5StickC || bd == m5::board_t::board_M5StickCPlus;
+  if (hasLed) { pinMode(LED_PIN, OUTPUT); setLed(false); }
+  cv.setColorDepth(16);
+  cv.createSprite(M5.Display.width(), M5.Display.height());
+  Serial.printf("\n[tally] board %d, screen %dx%d\n", (int)M5.getBoard(), cv.width(), cv.height());
+
+  prefs.begin("oseetally");
+  cfg.cam = constrain(prefs.getUChar("cam", 1), 1, 8);
+  cfg.numbering = prefs.getUChar("num", NUM_AUTO);
+  cfg.bright = max<int>(prefs.getUChar("bri", 160), MIN_BRIGHT);
+  cfg.keys = prefs.getBool("keys", true);
+  cfg.ip = prefs.getUInt("ip", 0);
+  cfg.dim = prefs.getBool("dim", false);
+  cfg.led = prefs.getBool("led", true);
+  cfg.flip = prefs.getBool("flip", false);
+  cfg.eco = prefs.getUChar("eco", 1);
+  if (prefs.isKey("name")) prefs.getString("name", cfg.name, sizeof(cfg.name));
+  if (cfg.flip) M5.Display.setRotation(3);
+  M5.Display.setBrightness(cfg.bright);
+
+  bool portal = prefs.getBool("portal", false);
+  if (portal) prefs.putBool("portal", false);
+  bootScreen(0);
+  startWifi(portal);
+  bootScreen(1, WiFi.SSID());
+
+  mtx = xSemaphoreCreateMutex();
+  publishCfg();
+  MDNS.begin(host.c_str());
+  MDNS.addService("http", "tcp", 80);
+  static const char* hdrs[] = {"X-Tally"};
+  web.collectHeaders(hdrs, 1);
+  web.on("/", HTTP_GET, []() { web.send_P(200, "text/html", HOME); });
+  web.on("/tally", HTTP_GET, []() { web.send_P(200, "text/html", PHONE); });
+  web.on("/style.css", HTTP_GET, []() { web.sendHeader("Cache-Control", "max-age=600"); web.send_P(200, "text/css", CSS); });
+  web.on("/favicon.ico", HTTP_GET, []() { web.send(204); });
+  web.on("/api/state", HTTP_GET, handleState);
+  web.on("/api/config", HTTP_POST, handleConfig);
+  web.on("/api/identify", HTTP_POST, []() {
+    if (!allowed()) return;
+    if (readStatus().tally == Tally::Live) { web.send(409, "text/plain", "This camera is live, so the light won't flash."); return; }
+    identUntil = millis() + 4000;
+    web.send(200, "text/plain", "ok");
+  });
+  web.on("/api/reconnect", HTTP_POST, []() { if (!allowed()) return; reconnect = true; web.send(200, "text/plain", "ok"); });
+  web.on("/api/restart", HTTP_POST, []() { if (!allowed()) return; web.send(200, "text/plain", "ok"); restartSoon(); });
+  web.on("/api/arm", HTTP_POST, handleArm);
+  web.on("/api/share", HTTP_POST, []() { if (!allowed()) return; share::offer(cfg.cam); web.send(200, "text/plain", "ok"); });
+  web.on("/api/unshare", HTTP_POST, []() { if (!allowed()) return; share::stop(); web.send(200, "text/plain", "ok"); });
+  web.on("/api/setup", HTTP_POST, []() {
+    if (!allowed()) return;
+    if (readStatus().tally == Tally::Live) { web.send(409, "text/plain", "This camera is live. Try when it's off air."); return; }
+    web.send(200, "text/plain", "ok");
+    delay(300);
+    requestPortal();
+  });
+  web.on("/api/check", HTTP_POST, []() { if (!allowed()) return; updater::check(); web.send(200, "text/plain", "ok"); });
+  web.on("/api/update", HTTP_POST, handleUpdateDone, handleUpload);
+  web.on("/wifi", HTTP_GET, handleWifi);
+  web.on("/wifi", HTTP_POST, handleJoin);
+  web.on("/debug", HTTP_GET, handleDebug);
+  web.begin();
+  updater::begin(FW_VERSION);
+  xTaskCreatePinnedToCore(netTask, "net", 8192, nullptr, 2, nullptr, 0);
+}
+
+void loop() {
+  static uint32_t lastDraw = 0;
+  static Status prev;
+  M5.update();
+  web.handleClient();
+  updatePower();
+
+  if (ota != Ota::No) {
+    if ((int32_t)(millis() - otaUntil) > 0) { ota = Ota::No; redraw = true; }
+    else if (ota == Ota::Wait && M5.BtnA.wasPressed()) { ota = Ota::Ok; otaUntil = millis() + 30000; redraw = true; }
+  }
+  if (identUntil) {
+    if ((int32_t)(millis() - identUntil) > 0) identUntil = 0;
+    static uint32_t phase = 0;
+    if (phase != millis() / 250 || !identUntil) { phase = millis() / 250; redraw = true; }
+  }
+
+  share::loop();
+  static share::State lastShare = share::State::Off;
+  if (share::state() != lastShare) {
+    lastShare = share::state();
+    if (share::code() >= 0) Serial.printf("[share] code %04d\n", share::code());
+    redraw = true;
+  }
+  bool confirming = share::state() == share::State::Confirm;
+#ifdef TEST_LISTEN
+  if (confirming) { delay(2000); share::approve(); }
+#endif
+
+  // Hold A to choose the camera, then tap A; saves 3 s after the last tap.
+  if (ota == Ota::Wait) {
+  } else if (confirming) {
+    if (M5.BtnA.wasPressed() && readStatus().tally != Tally::Live) share::approve();
+  } else if (selectUntil) {
+    if (M5.BtnA.wasClicked()) {
+      cfg.cam = cfg.cam % 8 + 1;
+      selectUntil = millis() + 3000;
+      lastDraw = 0;
+    } else if ((int32_t)(millis() - selectUntil) > 0) {
+      selectUntil = 0;
+      saveCfg();
+      publishCfg();
+      lastDraw = 0;
+    }
+  } else if (M5.BtnA.wasHold()) {
+    selectUntil = millis() + 3000;
+    lastDraw = 0;
+  }
+  // Tap B: brightness. Hold B 3 s: WiFi setup.
+  if (M5.BtnB.wasClicked()) {
+    cfg.bright = cfg.bright < 100 ? 160 : cfg.bright < 200 ? 255 : 80;
+    redraw = true;
+    saveCfg();
+  }
+  if (M5.BtnB.pressedFor(3000)) requestPortal();
+
+  Status s = readStatus();
+  // Boot screen until the Osee answers. A live camera skips straight to red.
+  if (booting) {
+    static uint32_t t0 = millis(), upAt = 0;
+    if (s.link == Link::Up && !upAt) {
+      upAt = millis();
+      bootScreen(2, IPAddress(s.ip).toString());
+      bootScreen(3, "camera " + String(cfg.cam));
+    } else if (!upAt) {
+      static uint32_t f = 0;
+      if (millis() - f > 150) { f = millis(); bootScreen(1); }
+    }
+    if (s.tally == Tally::Live || (upAt && millis() - upAt > 900) || (!upAt && millis() - t0 > 20000) || s.link == Link::NoWifi || selectUntil) booting = false;
+    redraw = true;
+  }
+  // Look for a new version shortly after start, then once a day. Installing always needs a button press.
+  static uint32_t nextCheck = 30000;
+  if ((int32_t)(millis() - nextCheck) > 0 && s.link == Link::Up) {
+    nextCheck = millis() + 86400000UL;
+    esp_reset_reason_t r = esp_reset_reason();
+    bool fault = r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT;
+    if (!fault) {  // never risk a restart loop
+      updater::check();
+    }
+  }
+  if (ota == Ota::Ok && otaOnline) {
+    ota = Ota::No;
+    updater::install();
+  }
+  // Never restart while this camera is on air.
+  if (updater::info().state == updater::State::Ready && s.tally != Tally::Live) {
+    message("Update installed", "Restarting...", "", "");
+    delay(800);
+    ESP.restart();
+  }
+
+  bool diff = s.link != prev.link || s.tally != prev.tally || s.pgm != prev.pgm || s.pvw != prev.pvw;
+  if (diff) {
+    if (booting) prev = s;
+    static const char* tn[] = {"unknown", "off", "PREVIEW", "LIVE"};
+    static const char* ln[] = {"no-wifi", "searching", "connecting", "up"};
+    Serial.printf("[tally] %lu cam=%d link=%s pgm=%d pvw=%d -> %s fw=%s\n", millis(), cfg.cam, ln[(int)s.link], s.pgm, s.pvw, tn[(int)s.tally], s.ver);
+  }
+  static uint32_t lowTick = 0;
+  if (lowBatt() && lowTick != millis() / 500) { lowTick = millis() / 500; redraw = true; }
+  if (!booting && (diff || redraw || !lastDraw || millis() - lastDraw > 2000)) {
+    prev = s;
+    redraw = false;
+    if (ota == Ota::Wait && s.tally != Tally::Live) message("Allow update?", "Press the front", "button to allow", "(30 seconds)");
+    else if (confirming && s.tally != Tally::Live) showCode("Yes: press the front button");
+    else draw(s);
+    lastDraw = millis() | 1;
+  }
+  delay(eco ? 15 : 5);
+}

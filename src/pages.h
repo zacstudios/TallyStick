@@ -1,0 +1,114 @@
+// Web pages. Everything shown is filled in with textContent, never as HTML.
+#pragma once
+#include <Arduino.h>
+
+static const char CSS[] PROGMEM = R"~(
+:root{color-scheme:light dark;--bg:#f4f5f7;--card:#fff;--fg:#15171a;--mut:#626a73;--line:#d9dde2;--acc:#1f5fd0;--off:#e6e9ed;--offt:#4d555e}
+@media(prefers-color-scheme:dark){:root{--bg:#111315;--card:#1b1e21;--fg:#eef0f2;--mut:#9aa3ad;--line:#31363c;--acc:#5b93f5;--off:#2a2e33;--offt:#b4bcc5}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:34rem;margin:0 auto;padding:1rem 1rem 3rem}
+h1{font-size:1.15rem;margin:.2rem 0 1rem}h2{font-size:1rem;margin:0 0 .8rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:0 0 1rem}
+button,input,select,.btn{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;padding:.65rem .8rem;background:var(--card);width:100%}
+button,.btn{cursor:pointer;display:block;text-align:center;text-decoration:none}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.go{background:#1f5fd0;border-color:#1f5fd0;color:#fff;font-weight:600}button:disabled{opacity:.5;cursor:default}
+label.f{display:block;margin:.9rem 0}label.f>span{display:block;margin-bottom:.3rem}
+label.c{display:flex;gap:.7rem;align-items:center;padding:.5rem 0}label.c input{width:1.3rem;height:1.3rem;margin:0;flex:none}
+input[type=range]{padding:0;border:0;background:none;height:2rem}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}small,.mut{color:var(--mut);font-size:.875rem}a{color:var(--acc)}
+.bad{background:#b3261e;color:#fff;padding:.8rem;border-radius:8px}
+)~";
+
+static const char HOME[] PROGMEM = R"~(<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>TallyStick</title><link rel=stylesheet href=/style.css><style>
+#hero{border-radius:12px;padding:1.4rem 1rem;text-align:center;margin-bottom:1rem;background:#1c2a63;color:#fff}
+#hero b{display:block;font-size:2.6rem;line-height:1.1}#hero span{display:block}
+#hero.live{background:#c4161c}#hero.preview{background:#0b7a34}#hero.off{background:#24282d}
+#cams,#pick{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem}
+#cams div{border-radius:8px;padding:.5rem .2rem;text-align:center;background:var(--off);color:var(--offt)}
+#cams b{display:block;font-size:1.3rem}#cams small{color:inherit}
+#cams .live{background:#c4161c;color:#fff}#cams .preview{background:#0b7a34;color:#fff}
+#pick button{font-weight:600}#pick [aria-pressed=true]{background:#1f5fd0;border-color:#1f5fd0;color:#fff}
+dl{display:grid;grid-template-columns:auto 1fr;gap:.35rem 1rem;margin:0}dt{color:var(--mut)}dd{margin:0;text-align:right;overflow-wrap:anywhere}
+#msg{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);background:#15171a;color:#fff;border:1px solid #555;padding:.6rem 1rem;border-radius:8px}
+</style><main><h1 id=title>TallyStick</h1>
+<div id=hero role=status><span id=hcam></span><b id=htxt>Loading</b><span id=hsub></span></div>
+<section><h2>All cameras</h2><div id=cams></div><p class=mut id=src style="margin:.8rem 0 0"></p></section>
+<section><h2>This light's camera</h2><div id=pick></div>
+<div class=row style="margin-top:.8rem"><button id=ident>Flash this light</button><a class=btn href=/tally>Use phone as tally</a></div></section>
+<section><h2>Display</h2>
+<label class=f><span>Name on the screen</span><input id=name maxlength=16 placeholder="e.g. Stage left" autocomplete=off></label>
+<label class=f><span>Brightness</span><input id=bright type=range min=70 max=255></label>
+<label class=c><input type=checkbox id=dim>Dim the screen in standby</label>
+<label class=c><input type=checkbox id=led>Red LED when live</label>
+<label class=c><input type=checkbox id=flip>Turn the screen upside down</label></section>
+<section><h2>Battery</h2><label class=f style="margin-top:0"><span>Power saving</span><select id=eco><option value=1>On battery only<option value=2>Always<option value=0>Never</select></label><p class=mut style="margin:0">Dims standby and slows the light down to make the battery last longer.</p></section>
+<section><h2>Switcher</h2>
+<label class=f><span>Osee IP address</span><input id=ip inputmode=decimal placeholder="Find automatically" autocomplete=off></label>
+<label class=c><input type=checkbox id=keys>Also go red for PIP, keys and MultiSource</label>
+<label class=f><span>Input numbering</span><select id=num><option value=0>Automatic<option value=1>Camera 1 is source 1<option value=2>Camera 1 is source 0</select></label>
+<button id=rescan>Reconnect to the Osee</button></section>
+<section><h2>Device</h2><dl id=info></dl>
+<div class=row style="margin-top:1rem"><a class=btn href=/wifi>Change WiFi</a><button id=restart>Restart</button></div>
+</section><section><h2>Add another light</h2><p class=mut style="margin:0 0 .8rem">Copies this light's WiFi to a new TallyStick. No typing.</p>
+<button id=shr>Share WiFi</button><p id=shmsg role=status style="margin:.8rem 0 0" hidden></p>
+<details style="margin-top:.8rem"><summary>Get WiFi from another light</summary><p class=mut>Start Share WiFi on the other light first. This one then restarts in setup mode.</p><button id=rcv>Get WiFi</button></details></section>
+<section><h2>Updates</h2><p id=vmsg role=status style="margin:0 0 .8rem"></p>
+<button id=chk>Check for updates</button><button id=inst class=go hidden></button>
+<details style="margin-top:1rem"><summary>Install from a file</summary>
+<p class=mut>Choose a firmware.bin file, then press the front button on the light to allow it. Tally stops while it installs.</p>
+<input type=file id=fw accept=.bin aria-label="Firmware file"><button id=up style="margin-top:.6rem">Install file</button><p id=upmsg role=status></p></details></section>
+<div id=msg role=status hidden></div></main><script>
+var $=function(i){return document.getElementById(i)},T={live:'LIVE',preview:'PREVIEW',off:'Standby',unknown:'No signal'},
+L={nowifi:'No WiFi',searching:'Looking for the Osee',connecting:'Osee not connected',up:''},S=null,fails=0,busy=false,mt;
+function say(t){$('msg').textContent=t;$('msg').hidden=false;clearTimeout(mt);mt=setTimeout(function(){$('msg').hidden=true},2500)}
+function post(u,d){return fetch(u,{method:'POST',headers:{'X-Tally':'1'},body:new URLSearchParams(d||{})}).then(function(r){return r.text().then(function(t){if(!r.ok)throw Error(t);return t})})}
+function save(d){return post('/api/config',d).then(function(){say('Saved');return poll()}).catch(function(e){say(e.message||'Not saved');S&&fill(S)})}
+function src(n){if(n<0)return'none';if(S.zero&&n<4)return'Camera '+(n+1);if(n>0&&n<9)return'Camera '+n;if(n>4000&&n<4005)return'Camera '+(n-3996);
+return{0:'Black',1000:'Colour bars',2001:'Colour 1',2002:'Colour 2',3010:'Media 1',3020:'Media 2',5001:'MultiSource'}[n]||'Source '+n}
+function el(t,x,c){var e=document.createElement(t);e.textContent=x;if(c)e.className=c;return e}
+for(var i=1;i<9;i++)(function(i){var b=el('button',i);b.setAttribute('aria-label','Camera '+i);b.onclick=function(){save({cam:i})};$('pick').append(b)})(i);
+function fill(s){['name','bright','ip','num','eco'].forEach(function(k){if(document.activeElement!=$(k))$(k).value=s[k]});['dim','led','flip','keys'].forEach(function(k){$(k).checked=s[k]})}
+function show(s){var up=s.link=='up';$('hero').className=up?s.tally:'';$('title').textContent=s.name?s.name+' - TallyStick':'TallyStick';
+$('hcam').textContent='Camera '+s.cam;$('htxt').textContent=up?T[s.tally]:L[s.link];$('hsub').textContent=s.low?'Battery low: '+s.battery+'%':up?'Connected to '+s.osee:'';
+$('cams').replaceChildren.apply($('cams'),s.cams.map(function(t,i){var d=el('div','',t);d.append(el('b',i+1),el('small',up?(t=='live'?'Live':t=='preview'?'Preview':'-'):'?'));return d}));
+$('src').textContent=up?'Program: '+src(s.pgm)+'. Preview: '+src(s.pvw)+'.':'';
+[].forEach.call($('pick').children,function(b,i){b.setAttribute('aria-pressed',i+1==s.cam)});
+var r=s.rssi,h=Math.floor(s.uptime/3600),m=Math.floor(s.uptime/60)%60,I=[['WiFi',s.ssid+' ('+(r>-60?'strong':r>-75?'OK':'weak')+', '+r+' dBm)'],['Battery',s.battery<0?'Unknown':s.battery+'%'+(s.usb?', plugged in':s.low?', LOW':'')+(s.saving?', saving power':'')],['Address',s.self],['Also at',s.host+'.local'],['Osee firmware',s.ver||'-'],['Model',s.model],['TallyStick',s.fw],['Running for',(h?h+' h ':'')+m+' min'],['Last restart',s.reset]];
+$('info').replaceChildren.apply($('info'),[].concat.apply([],I.map(function(x){return[el('dt',x[0]),el('dd',x[1])]})))}
+function upd(s){var h={waiting:'Turn on the new light, or hold its side button for 3 seconds. Keep it close.',confirm:'If both lights show the same code, press the front button on this one.',sent:'Sent. The new light is restarting.',failed:'Sharing could not start. Restart this light and try again.'}[s.share];
+$('shmsg').hidden=!h;$('shmsg').textContent=h||'';$('shr').textContent=s.share=='waiting'||s.share=='confirm'?'Cancel sharing':'Share WiFi';var o=s.online,w=s.update=='wait',m={idle:'Version '+s.fw+'.',checking:'Checking GitHub...',current:'Version '+s.fw+' is the latest.',available:'Version '+s.latest+' is available. You have '+s.fw+'.',installing:'Installing '+s.latest+': '+s.percent+'%. Tally keeps working.',ready:'Installed. Restarting as soon as this camera is off air.',failed:s.uperr+'. Try again.'}[o];
+$('vmsg').textContent=w&&o=='available'?'Press the front button on the light to allow it.':m;$('chk').hidden=o=='available'||o=='installing'||o=='ready';$('chk').disabled=o=='checking';$('inst').hidden=o!='available';$('inst').disabled=w;$('inst').textContent='Install version '+s.latest}
+$('shr').onclick=function(){post(S&&(S.share=='waiting'||S.share=='confirm')?'/api/unshare':'/api/share').then(poll).catch(function(e){say(e.message)})};
+$('rcv').onclick=function(){if(confirm('Restart this light in setup mode? Tally stops until it has joined.'))act('/api/setup','Restarting in setup mode')()};
+$('chk').onclick=function(){post('/api/check').then(poll).catch(function(e){say(e.message)})};$('inst').onclick=function(){post('/api/arm',{from:'github'}).then(poll).catch(function(e){say(e.message)})};
+function poll(){return fetch('/api/state',{cache:'no-store'}).then(function(r){return r.json()}).then(function(s){S=s;fails=0;show(s);upd(s);fill(s)})
+.catch(function(){if(++fails>2){$('hero').className='';$('htxt').textContent='Light not reachable';$('hsub').textContent='Check its power and WiFi'}})}
+(function loop(){(busy||document.hidden?Promise.resolve():poll()).then(function(){setTimeout(loop,1000)})})();
+$('name').onchange=function(){save({name:this.value})};$('bright').onchange=function(){save({bright:this.value})};$('eco').onchange=function(){save({eco:this.value})};$('num').onchange=function(){save({num:this.value})};
+$('ip').onchange=function(){save({ip:this.value})};['dim','led','flip','keys'].forEach(function(k){$(k).onchange=function(){var d={};d[k]=this.checked?1:0;save(d)}});
+function act(u,t){return function(){post(u).then(function(){say(t)}).catch(function(e){say(e.message)})}}
+$('ident').onclick=act('/api/identify','The light is flashing blue');$('rescan').onclick=act('/api/reconnect','Reconnecting');
+$('restart').onclick=function(){if(confirm('Restart the light? Tally stops for a few seconds.'))act('/api/restart','Restarting')()};
+$('up').onclick=function(){var f=$('fw').files[0],m=$('upmsg');if(!f){m.textContent='Choose a file first.';return}$('up').disabled=true;busy=true;
+function end(t){m.textContent=t;$('up').disabled=false;busy=false}
+post('/api/arm').then(function(){m.textContent='Now press the front button on the light.';var n=0;(function w(){fetch('/api/state').then(function(r){return r.json()}).then(function(s){
+if(s.update=='ok'){m.textContent='Updating. Keep the light powered.';var d=new FormData();d.append('fw',f);fetch('/api/update',{method:'POST',headers:{'X-Tally':'1'},body:d}).then(function(r){return r.text().then(function(t){end(r.ok?'Updated. The light is restarting.':t)})}).catch(function(){end('The connection dropped. Check the light, then try again.')})}
+else if(s.update=='wait'&&n++<40)setTimeout(w,800);else end('Not approved on the light. Try again.')}).catch(function(){end('Light not reachable.')})})()}).catch(function(e){end(e.message)})};
+</script></html>)~";
+
+static const char PHONE[] PROGMEM = R"~(<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Phone tally</title><style>
+html,body{height:100%;margin:0}body{font-family:system-ui,sans-serif;background:#1c2a63;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;user-select:none;-webkit-user-select:none}
+body.live{background:#e0000b}body.preview{background:#0b8f3c}body.off{background:#000;color:#9aa3ad}
+#n{font-size:42vmin;font-weight:700;line-height:1}#t{font-size:10vmin;font-weight:700}
+nav{position:fixed;bottom:max(1rem,env(safe-area-inset-bottom));display:flex;gap:.6rem}button,a{font:600 1rem system-ui;color:#fff;background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.5);border-radius:8px;padding:.7rem 1rem;text-decoration:none}
+</style><div id=n></div><div id=t role=status>Loading</div><nav><button id=p aria-label="Previous camera">&minus;</button><button id=q aria-label="Next camera">+</button><button id=f>Full screen</button><a href=/>Settings</a></nav><script>
+var $=function(i){return document.getElementById(i)},c=+new URLSearchParams(location.search).get('cam')||0,last=0;
+function draw(k,t){document.body.className=k;$('n').textContent=c||'';$('t').textContent=t}
+function step(d){c=(c+d+7)%8+1;history.replaceState(null,'','?cam='+c);draw('','...')}
+$('p').onclick=function(){step(-1)};$('q').onclick=function(){step(1)};
+$('f').onclick=function(){var e=document.documentElement;if(document.fullscreenElement)document.exitFullscreen();else if(e.requestFullscreen)e.requestFullscreen();else $('t').textContent='Not supported on this phone'};
+(function loop(){var ac=new AbortController(),k=setTimeout(function(){ac.abort()},2000);fetch('/api/state',{cache:'no-store',signal:ac.signal}).then(function(r){return r.json()}).then(function(s){last=Date.now();
+if(!(c>0&&c<9))c=s.cam;var x=s.link=='up'?s.cams[c-1]:'';draw(x=='unknown'?'':x,{live:'LIVE',preview:'PREVIEW',off:'STANDBY'}[x]||'NO SWITCHER')}).catch(function(){if(Date.now()-last>2500)draw('','NO CONNECTION')}).then(function(){clearTimeout(k);setTimeout(loop,400)})})();
+</script></html>)~";
