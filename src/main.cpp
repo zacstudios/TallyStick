@@ -14,7 +14,7 @@
 #include "share.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.2.0"
+#define FW_VERSION "1.2.1"
 #endif
 
 struct Config {
@@ -888,5 +888,5 @@ void loop() {
     else draw(s);
     lastDraw = millis() | 1;
   }
-  delay(eco ? 15 : 5);
+  delay(eco || updater::busy() ? 15 : 5);
 }

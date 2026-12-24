@@ -26,9 +26,10 @@ Tested with a GoStream Duet 8 ISO (reports firmware 2.1.0). Other GoStream model
 
 ## Install
 
-Needs [PlatformIO](https://platformio.org).
+Plug the stick into a computer and open **[zacstudios.github.io/TallyStick](https://zacstudios.github.io/TallyStick/)**
+in Chrome or Edge, then press Install. This replaces whatever is on the stick.
 
-    pio run -t upload
+Or build it yourself with [PlatformIO](https://platformio.org): `pio run -t upload`
 
 After that, updates can be installed from the stick's web page.
 

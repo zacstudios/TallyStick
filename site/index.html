@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Install TallyStick</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#101214;color:#eceff1;font:17px/1.55 system-ui,sans-serif}
+main{max-width:34rem;margin:0 auto;padding:3rem 1.25rem}
+h1{font-size:2rem;line-height:1.2;margin:0 0 .4rem}
+h2{font-size:1.15rem;margin:2.2rem 0 .4rem}
+p{margin:.5rem 0}
+.mut{color:#a9b1b7}
+ol{padding-left:1.3rem}
+li{margin:.45rem 0}
+a{color:#7db7ff}
+button{font:600 1.05rem system-ui,sans-serif;background:#1fa34a;color:#fff;border:0;border-radius:.6rem;padding:.85rem 1.4rem;cursor:pointer}
+button:focus-visible{outline:3px solid #7db7ff;outline-offset:3px}
+.note{background:#2b2410;border-radius:.6rem;padding:.8rem 1rem;display:block}
+esp-web-install-button{display:block;margin:1.4rem 0}
+</style>
+</head>
+<body>
+<main>
+<h1>Install TallyStick</h1>
+<p class="mut">A WiFi tally light for OSEE GoStream switchers. Works on the M5StickC Plus and Plus2. <span id="ver"></span></p>
+<ol>
+<li>Plug the stick into this computer with a USB cable that carries data.</li>
+<li>Press Install and pick the stick. It is usually called "USB Serial" or "USB Single Serial".</li>
+<li>Follow the steps. This replaces whatever firmware is on the stick.</li>
+</ol>
+<esp-web-install-button manifest="manifest.json">
+<button slot="activate">Install</button>
+<span slot="unsupported" class="note">This browser can't install over USB. Open this page in Chrome or Edge on a computer.</span>
+<span slot="not-allowed" class="note">Installing needs a secure (https) page.</span>
+</esp-web-install-button>
+<h2>Then join your WiFi</h2>
+<p><b>First stick:</b> scan the QR code on its screen with your phone, then choose your network.</p>
+<p><b>Another stick:</b> open a working stick's web page and press Share WiFi. When both screens show the same code, press the front button on the working one.</p>
+<h2>If the stick isn't listed</h2>
+<p>Try another cable or USB port. On older computers you may need the <a href="https://docs.m5stack.com/en/download">M5Stack USB driver</a>.</p>
+<p>Already running TallyStick? Use Check for updates on its web page instead.</p>
+<p class="mut"><a href="https://github.com/zacstudios/TallyStick">Source and instructions</a></p>
+</main>
+<script>
+fetch('manifest.json').then(r=>r.json()).then(m=>{document.getElementById('ver').textContent='Version '+m.version+'.'}).catch(()=>{});
+</script>
+</body>
+</html>
