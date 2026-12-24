@@ -15,7 +15,7 @@
 #include "peers.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.6.0"
+#define FW_VERSION "1.6.1"
 #endif
 
 struct Config {
@@ -60,14 +60,7 @@ bool otaOnline = false;  // approve a GitHub update rather than an uploaded file
 bool booting = true;
 // A message from the All lights page. It never replaces LIVE, PREVIEW or a "no tally" screen.
 struct Note { char text[peers::TEXT] = ""; uint8_t id = 0, state = peers::NONE; uint32_t at = 0; } note;
-constexpr uint32_t NOTE_MS = 120000, NOTE_BLINK_MS = 3000;
-void setNote(uint8_t id, const char* text) {
-  strlcpy(note.text, text, sizeof(note.text));
-  note.id = id & 15;
-  note.state = text[0] ? peers::SHOWING : peers::NONE;
-  note.at = millis();
-  redraw = true;
-}
+constexpr uint32_t NOTE_MS = 120000;
 
 // ---------- power ----------
 // The Plus2 has no way to sense USB power, so there it counts as running on battery.
@@ -226,10 +219,30 @@ void beepLoop() {
     digitalWrite(BUZZ_PIN, LOW);
   }
 }
-// Red first, then white and red in turn, ending red. 2.5 flashes a second, under the 3 a second
-// that can affect people with photosensitive epilepsy.
-constexpr uint32_t FLASH_STEP = 200, FLASH_MS = 1600;
-uint32_t liveAt = 0;
+// Draws attention to a camera going live or a new message. The picture is drawn once and stays put.
+// Only the backlight moves: two gentle dips, then steady at the chosen brightness.
+constexpr uint32_t DIP_MS = 800, PULSE_MS = 2 * DIP_MS;
+uint32_t pulseAt = 0;
+int pulseFrom = 255;
+void startPulse(int from) { pulseAt = stamp(); pulseFrom = from; }
+int shownBright = -1;
+void setBright(int b) {
+  if (b == shownBright) return;
+  shownBright = b;
+  M5.Display.setBrightness(b);
+}
+int pulseBright() {
+  uint32_t t = millis() - pulseAt;
+  if (t >= PULSE_MS) return cfg.bright;
+  // Starts at pulseFrom, is full in the middle, and the last rise ends at the chosen brightness.
+  int top = t < DIP_MS / 2 ? pulseFrom : t < PULSE_MS - DIP_MS / 2 ? 255 : cfg.bright;
+  return MIN_BRIGHT + lroundf((top - MIN_BRIGHT) * (1 + cosf(2 * PI * t / DIP_MS)) / 2);
+}
+void pulseLoop() {
+  if (!pulseAt) return;
+  setBright(pulseBright());
+  if (millis() - pulseAt >= PULSE_MS) pulseAt = 0;
+}
 void watchLive(const Status& s) {
   static Tally known = Tally::Unknown;  // kept while the switcher is away, so coming back on air is quiet
   static uint32_t leftAt = 0;
@@ -237,19 +250,22 @@ void watchLive(const Status& s) {
   if (s.tally == Tally::Live && known != Tally::Live) {
     bool flutter = leftAt && millis() - leftAt < 1000;
     if (!flutter) {
-      if (cfg.flash) liveAt = stamp();
+      if (cfg.flash) startPulse(255);
       if (cfg.beep && known != Tally::Unknown) startBeep();  // never when switched on during a shot
     }
   } else if (s.tally != Tally::Live && known == Tally::Live) {
     leftAt = stamp();
-    liveAt = 0;
+    pulseAt = 0;
   }
   known = s.tally;
-  static uint32_t phase = 0;
-  if (!liveAt) return;
-  uint32_t p = (millis() - liveAt) / FLASH_STEP;
-  if (p != phase) { phase = p; redraw = true; }
-  if (millis() - liveAt >= FLASH_MS) { liveAt = 0; redraw = true; }
+}
+void setNote(uint8_t id, const char* text) {
+  strlcpy(note.text, text, sizeof(note.text));
+  note.id = id & 15;
+  note.state = text[0] ? peers::SHOWING : peers::NONE;
+  note.at = millis();
+  if (text[0]) { if (!pulseAt) startPulse(cfg.bright); } else pulseAt = 0;
+  redraw = true;
 }
 // Draws text as large as fits the box, split between words over up to 4 lines.
 void fitText(const char* text, int x, int y, int w, int h) {
@@ -293,19 +309,13 @@ void draw(const Status& s) {
     case Link::Searching: bg = 0x0010; label = "FINDING OSEE"; break;
     case Link::Connecting: bg = 0x0010; label = "NO SWITCHER"; break;
     case Link::Up:
-      if (s.tally == Tally::Live) {
-        bool white = liveAt && (millis() - liveAt) / FLASH_STEP & 1;
-        bg = white ? TFT_WHITE : TFT_RED;
-        fg = white ? TFT_RED : TFT_WHITE;
-        label = "LIVE";
-      }
+      if (s.tally == Tally::Live) { bg = TFT_RED; label = "LIVE"; }
       else if (s.tally == Tally::Preview) { bg = TFT_GREEN; fg = TFT_BLACK; label = "PREVIEW"; }
       else if (s.tally == Tally::Off) { fg = 0xC618; label = "STANDBY"; }
       else { bg = 0x0010; label = "WAITING"; }
   }
   bool showNote = note.state == peers::SHOWING && !selectUntil && !identUntil;
-  bool flip = showNote && millis() - note.at < NOTE_BLINK_MS && (millis() / 250) & 1;
-  M5.Display.setBrightness(!showNote && (cfg.dim || eco) && s.link == Link::Up && s.tally == Tally::Off && !selectUntil && ota == Ota::No ? min<int>(cfg.bright, DIM_LEVEL) : liveAt && s.tally == Tally::Live ? 255 : cfg.bright);
+  setBright(pulseAt ? pulseBright() : !showNote && (cfg.dim || eco) && s.link == Link::Up && s.tally == Tally::Off && !selectUntil && ota == Ota::No ? min<int>(cfg.bright, DIM_LEVEL) : cfg.bright);
   if (identUntil && s.tally != Tally::Live) {  // never red or green, so it can't be mistaken for tally
     bg = (millis() / 250) & 1 ? TFT_BLUE : TFT_WHITE;
     fg = bg == TFT_BLUE ? TFT_WHITE : TFT_BLACK;
@@ -315,8 +325,8 @@ void draw(const Status& s) {
   if (sel) { bg = 0xFD20; fg = TFT_BLACK; label = "SET CAMERA"; }
   int W = cv.width(), H = cv.height();
   if (showNote && s.link == Link::Up && s.tally == Tally::Off) {  // standby: the message fills the screen
-    cv.fillScreen(flip ? TFT_BLACK : TFT_WHITE);
-    cv.setTextColor(flip ? TFT_WHITE : TFT_BLACK);
+    cv.fillScreen(TFT_WHITE);
+    cv.setTextColor(TFT_BLACK);
     int foot = H >= 120 ? 18 : 10;
     fitText(note.text, 4, 2, W - 8, H - foot - 4);
     if (H >= 120) cv.setFont(&fonts::Font2); else cv.setFont(&fonts::Font0);
@@ -339,8 +349,8 @@ void draw(const Status& s) {
     cv.setTextSize(1);
     cv.setFont(H >= 120 ? &fonts::FreeSansBold12pt7b : &fonts::FreeSansBold9pt7b);
     cv.drawString(label, W / 2, top * 0.82f);
-    cv.fillRect(0, top, W, strip, flip ? TFT_WHITE : TFT_BLACK);
-    cv.setTextColor(flip ? TFT_BLACK : TFT_WHITE);
+    cv.fillRect(0, top, W, strip, TFT_BLACK);
+    cv.setTextColor(TFT_WHITE);
     fitText(note.text, 3, top + 1, W - 6, strip - 2);
     cv.pushSprite(0, 0);
     setLed(cfg.led && s.link == Link::Up && s.tally == Tally::Live);
@@ -1023,7 +1033,7 @@ void setup() {
   cfg.eco = prefs.getUChar("eco", 1);
   if (prefs.isKey("name")) prefs.getString("name", cfg.name, sizeof(cfg.name));
   if (cfg.flip) M5.Display.setRotation(3);
-  M5.Display.setBrightness(cfg.bright);
+  setBright(cfg.bright);
 
   bool portal = prefs.getBool("portal", false);
   if (portal) prefs.putBool("portal", false);
@@ -1172,6 +1182,7 @@ void loop() {
     if (M5.BtnA.wasPressed() && readStatus().tally != Tally::Live) share::approve();
   } else if (noteUp && !selectUntil && M5.BtnA.wasClicked()) {
     note.state = peers::SEEN;
+    pulseAt = 0;
     redraw = true;
   } else if (selectUntil) {
     if (M5.BtnA.wasClicked()) {
@@ -1188,12 +1199,7 @@ void loop() {
     selectUntil = millis() + 3000;
     lastDraw = 0;
   }
-  if (note.state == peers::SHOWING) {
-    static uint32_t phase = 0;
-    uint32_t age = millis() - note.at;
-    if (age > NOTE_MS) { note.state = peers::MISSED; redraw = true; }
-    else if (age < NOTE_BLINK_MS + 300 && phase != millis() / 250) { phase = millis() / 250; redraw = true; }
-  }
+  if (note.state == peers::SHOWING && millis() - note.at > NOTE_MS) { note.state = peers::MISSED; redraw = true; }
   // Tap B: brightness. Hold B 3 s: WiFi setup.
   if (M5.BtnB.wasClicked() && !declined) {
     cfg.bright = cfg.bright < 100 ? 160 : cfg.bright < 200 ? 255 : 80;
@@ -1204,6 +1210,7 @@ void loop() {
 
   Status s = readStatus();
   watchLive(s);
+  pulseLoop();
   beepLoop();
   // Boot screen until the Osee answers. A live camera skips straight to red.
   if (booting) {

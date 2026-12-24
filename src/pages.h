@@ -43,7 +43,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:.35rem 1rem;margin:0}dt{color
 <label class=f><span>Brightness</span><input id=bright type=range min=70 max=255></label>
 <label class=c><input type=checkbox id=dim>Dim the screen in standby</label>
 <label class=c><input type=checkbox id=led>Red LED when live</label>
-<label class=c><input type=checkbox id=flash>Flash the screen when going live</label>
+<label class=c><input type=checkbox id=flash>Pulse the screen when going live</label>
 <div id=bz hidden><label class=c><input type=checkbox id=beep>Beep when going live</label><p class=mut style="margin:.2rem 0 .6rem">Microphones near the camera may pick up the beep.</p><button id=tryb style="margin-bottom:.8rem">Try the beep</button></div>
 <label class=c><input type=checkbox id=flip>Turn the screen upside down</label></section>
 <section><h2>Battery</h2><label class=f style="margin-top:0"><span>Power saving</span><select id=eco><option value=1>On battery only<option value=2>Always<option value=0>Never</select></label><p class=mut style="margin:0">Dims standby and slows the light down to make the battery last longer.</p></section>
