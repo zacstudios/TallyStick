@@ -142,6 +142,7 @@ article{background:var(--card);border:1px solid var(--line);border-radius:12px;o
 #msg{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);background:#15171a;color:#fff;border:1px solid #555;padding:.6rem 1rem;border-radius:8px}
 </style><main><div id=top><h1>All lights</h1><a href=/>This light's settings</a></div>
 <p id=note class=mut role=status>Looking for lights...</p><div id=list></div>
+<section style="margin-top:1rem"><h2>Updates</h2><p id=umsg role=status style="margin:0 0 .8rem"></p><button id=upd hidden></button></section>
 <p class=mut>Lights on this WiFi appear here by themselves within a few seconds.</p>
 <div id=msg role=status hidden></div></main><script>
 var $=function(i){return document.getElementById(i)},C={},fails=0,mt;
@@ -149,6 +150,20 @@ function say(t){$('msg').textContent=t;$('msg').hidden=false;clearTimeout(mt);mt
 function el(t,x,c){var e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e}
 function send(s,u,d){d=d||{};if(!s.self){d.host=s.host;u='/api/light'}return fetch(u,{method:'POST',headers:{'X-Tally':'1'},body:new URLSearchParams(d)}).then(function(r){return r.text().then(function(t){if(!r.ok)throw Error(t)})})
 .catch(function(e){throw Error(e instanceof TypeError?'Could not reach the light that serves this page.':e.message)})}
+function V(v){var a=(v||'0').split('.');return a[0]*1e6+a[1]*1e3+parseInt(a[2]||0)}
+var asked=0,first=null,leaving=0;
+function names(a){return a.map(label).join(', ')}
+function updates(a){var me=a.filter(function(s){return s.self})[0],on=a.filter(function(s){return s.ago<=8}),best=me.latest||'';on.forEach(function(s){if(V(s.fw)>V(best))best=s.fw});
+if(!first)first=me.fw;else if(first!=me.fw){location.reload();return}leaving=me.updating;
+var old=on.filter(function(s){return V(s.fw)<V(best)||s.newer}),ins=on.filter(function(s){return s.updating}),Q=on.filter(function(s){return s.asking}),later=Q.filter(function(s){return s.tally=='live'||s.tally=='preview'}),ask=Q.filter(function(s){return later.indexOf(s)<0}),chk=on.filter(function(s){return s.checking}),bad=on.filter(function(s){return s.failed}),no=old.filter(function(s){return!s.can}),recent=Date.now()-asked<6e5,m=[],busy=Q.length+ins.length+chk.length||Date.now()-asked<4000;
+if(ask.length)m.push('Press the front button on: '+names(ask)+'. The side button means not now.');if(later.length)m.push('Waiting for standby before asking: '+names(later)+'.');
+if(ins.length)m.push('Installing on: '+names(ins)+'. Each light restarts once its camera is off air.');
+if(!Q.length&&!ins.length&&chk.length)m.push('Checking GitHub...');
+if(!busy){if(old.length)m.push((old.some(function(s){return V(s.fw)<V(best)})?'Version '+best:'A new version')+' is available for '+(old.length==1?label(old[0]):old.length+' lights')+'.');else m.push(me.latest?(on.length==1?'This light has':'All lights have')+' the latest version, '+best+'.':'Not checked yet.')}
+if(bad.length&&recent&&!chk.length)m.push('Could not update or check: '+names(bad)+'. Try again.');
+if(no.length)m.push('Too old to update from here: '+names(no)+'. Open Settings on '+(no.length==1?'it':'each one')+' and update there.');
+$('umsg').textContent=m.join(' ');var n=old.length-no.length;$('upd').hidden=false;$('upd').disabled=!!busy;$('upd').className=n?'go':'';$('upd').textContent=n?(n==1?'Update 1 light':'Update all '+n+' lights'):'Check for updates';upd.n=n}
+function upd(){asked=Date.now();$('upd').disabled=true;fetch('/api/updateall',{method:'POST',headers:{'X-Tally':'1'},body:new URLSearchParams(upd.n?{}:{check:1})}).then(function(r){if(!r.ok)throw 0}).catch(function(){asked=0;say('That did not work. Try again.')})}
 function label(s){return s.name||s.host}
 function make(h){var c={a:el('article'),st:el('div',null,'st'),n:el('b'),t:el('span'),h:el('h2'),i:el('p',null,'mut'),w:el('p',null,'warn'),sel:el('select'),f:el('button','Flash this light'),o:el('a','Settings','btn')};
 for(var i=1;i<9;i++){var o=el('option','Camera '+i);o.value=i;c.sel.append(o)}
@@ -159,15 +174,16 @@ function up(c,s){c.s=s;if(c.want){if(s.cam==c.want){say(label(s)+' is now camera
 c.st.className='st '+(gone?'gone':ok?s.tally:'');c.n.textContent=s.cam;
 c.t.textContent=gone?'Not responding':ok?{live:'LIVE',preview:'PREVIEW',off:'Standby',unknown:'Waiting'}[s.tally]:s.link=='nowifi'?'No WiFi':'No switcher';
 c.h.textContent=label(s);c.i.textContent=(s.battery<0?'Battery unknown':'Battery '+s.battery+'%'+(s.usb?', plugged in':''))+'. WiFi '+(s.rssi>-60?'strong':s.rssi>-75?'OK':'weak')+'. '+s.ip+(s.self?'. You are on this one.':'');
-var w=[];if(gone)w.push('Last heard '+(s.ago<120?s.ago+' seconds':Math.round(s.ago/60)+' minutes')+' ago. Check its power and WiFi.');else{if(s.low)w.push('Battery low. Plug it in.');if(!ok&&s.link!='nowifi')w.push('Not connected to the Osee.');if(s.updating)w.push('Installing an update.')}
-c.w.textContent=w.join(' ');c.w.hidden=!w.length;c.w.className=s.updating&&w.length==1&&!gone?'mut':'warn';
+var w=[];if(gone)w.push('Last heard '+(s.ago<120?s.ago+' seconds':Math.round(s.ago/60)+' minutes')+' ago. Check its power and WiFi.');else{if(s.low)w.push('Battery low. Plug it in.');if(!ok&&s.link!='nowifi')w.push('Not connected to the Osee.');if(s.updating)w.push(s.percent>=100?'Update installed. Restarts when off air.':'Installing an update: '+s.percent+'%.');if(s.asking)w.push(s.tally=='live'||s.tally=='preview'?'Will ask to update once in standby.':'Press its front button to update.')}
+c.w.textContent=w.join(' ');c.w.hidden=!w.length;c.w.className=(s.updating||s.asking)&&w.length==1&&!gone?'':'warn';
 if(document.activeElement!=c.sel&&!(c.hold>Date.now()))c.sel.value=s.cam;c.sel.disabled=gone;c.f.disabled=gone||s.tally=='live';c.o.href=s.self?'/':'http://'+s.ip+'/'}
 function poll(){return fetch('/api/lights',{cache:'no-store'}).then(function(r){return r.json()}).then(function(a){fails=0;var seen={};
 a.sort(function(x,y){return x.cam-y.cam||(x.host<y.host?-1:1)});a.forEach(function(s){seen[s.host]=1;up(C[s.host]||make(s.host),s)});
 Object.keys(C).forEach(function(h){if(!seen[h]){C[h].a.remove();delete C[h]}});
 var k=a.map(function(s){return s.host}).join();if(k!=poll.k&&!$('list').contains(document.activeElement)){poll.k=k;a.forEach(function(s){$('list').append(C[s.host].a)})}else a.forEach(function(s){if(!C[s.host].a.isConnected)$('list').append(C[s.host].a)});
 var g=a.filter(function(s){return s.ago>8}).length,l=a.filter(function(s){return s.low&&s.ago<=8}).length;
-$('note').textContent=a.length+(a.length==1?' light':' lights')+(g?', '+g+' not responding':'')+(l?', '+l+' with a low battery':'')+'.'})
-.catch(function(){if(++fails>2)$('note').textContent='Lost contact with the light that serves this page. Check your WiFi, or open this page from another light.'})}
+$('note').textContent=a.length+(a.length==1?' light':' lights')+(g?', '+g+' not responding':'')+(l?', '+l+' with a low battery':'')+'.';updates(a)})
+.catch(function(){if(++fails>2)$('note').textContent=leaving?'This light is restarting after its update. The page comes back by itself.':'Lost contact with the light that serves this page. Check your WiFi, or open this page from another light.'})}
+$('upd').onclick=upd;
 (function loop(){(document.hidden?Promise.resolve():poll()).then(function(){setTimeout(loop,700)})})();
 </script>)~";

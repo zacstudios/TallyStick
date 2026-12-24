@@ -6,11 +6,12 @@
 namespace peers {
 constexpr uint16_t PORT = 19011;
 constexpr int MAX = 16;
-enum : uint8_t { USB = 1, LOW_BATT = 2, PLUS2 = 4, UPDATING = 8 };
+enum : uint8_t { USB = 1, LOW_BATT = 2, PLUS2 = 4, UPDATING = 8, NEWER = 16, ASKING = 32, FAILED = 64, CHECKING = 128 };
 #pragma pack(push, 1)
 struct Info {
   char magic[4];
-  char host[20], name[17], fw[12];
+  char host[20], name[17], fw[10];
+  uint8_t percent, can;  // both 0 from versions before 1.4; can 1: understands UPDATE and CHECK
   uint8_t cam, tally, link, flags;
   int8_t battery, rssi;
 };
@@ -19,7 +20,7 @@ struct Peer { Info i; uint32_t ip = 0, seen = 0; };
 
 void loop(const Info& me);             // call often, only while on WiFi
 const Peer* list(int& n);              // others heard since start, newest data
-enum : uint8_t { SET_CAM = 1, IDENTIFY = 2 };
+enum : uint8_t { SET_CAM = 1, IDENTIFY = 2, UPDATE = 3, CHECK = 4 };
 bool send(const String& host, uint8_t what, uint8_t val);  // repeats until that stick confirms
 bool asked(uint8_t& what, uint8_t& val);                   // a request for this stick
 }  // namespace peers

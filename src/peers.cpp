@@ -10,7 +10,7 @@ static int count = 0, fd = -1;
 #pragma pack(push, 1)
 struct Cmd { char magic[4]; uint16_t id; uint8_t what, val; };  // TSC1 asks, TSA1 confirms
 #pragma pack(pop)
-constexpr int OUT = 6;
+constexpr int OUT = MAX + 4;
 struct Out { Cmd c; uint32_t ip, at; uint8_t left; };
 static Out out[OUT] = {};
 static Cmd in;
@@ -74,7 +74,7 @@ void loop(const Info& me) {
     open();
     if (fd < 0) return;
   }
-  bool changed = me.cam != sent.cam || me.tally != sent.tally || me.link != sent.link || strcmp(me.name, sent.name);
+  bool changed = me.cam != sent.cam || me.tally != sent.tally || me.link != sent.link || me.flags != sent.flags || strcmp(me.name, sent.name);
   uint32_t since = millis() - last;
   if (!last || since > 1500 || (changed && since > 50)) {
     last = millis() | 1;

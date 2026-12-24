@@ -15,7 +15,7 @@
 #include "peers.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.3.1"
+#define FW_VERSION "1.4.0"
 #endif
 
 struct Config {
@@ -52,6 +52,9 @@ uint32_t identUntil = 0;
 enum class Ota : uint8_t { No, Wait, Ok };  // web updates need a button press on the light
 Ota ota = Ota::No;
 uint32_t otaUntil = 0;
+bool otaRemote = false;  // asked for by Update all: wait until the camera is in standby
+uint32_t wantUntil = 0;  // Update all is waiting for this stick until then
+bool wantChecked = false;
 bool otaOnline = false;  // approve a GitHub update rather than an uploaded file
 bool booting = true;
 
@@ -326,7 +329,11 @@ peers::Info myInfo() {
   i.link = (uint8_t)s.link;
   auto u = updater::info().state;
   i.flags = (batt.usb ? peers::USB : 0) | (lowBatt() ? peers::LOW_BATT : 0) | (ledHigh ? peers::PLUS2 : 0) |
-            (u == updater::State::Installing || u == updater::State::Ready ? peers::UPDATING : 0);
+            (u == updater::State::Installing || u == updater::State::Ready ? peers::UPDATING : 0) |
+            (u == updater::State::Available ? peers::NEWER : 0) | (ota == Ota::Wait ? peers::ASKING : 0) |
+            (u == updater::State::Failed ? peers::FAILED : 0) | (u == updater::State::Checking ? peers::CHECKING : 0);
+  i.percent = updater::info().percent;
+  i.can = 1;
   i.battery = batt.level;
   i.rssi = WiFi.RSSI();
   return i;
@@ -348,6 +355,13 @@ void handleLights() {
     o["low"] = bool(i.flags & peers::LOW_BATT);
     o["plus2"] = bool(i.flags & peers::PLUS2);
     o["updating"] = bool(i.flags & peers::UPDATING);
+    o["newer"] = bool(i.flags & peers::NEWER);
+    o["asking"] = bool(i.flags & peers::ASKING);
+    o["failed"] = bool(i.flags & peers::FAILED);
+    o["checking"] = bool(i.flags & peers::CHECKING);
+    o["percent"] = i.percent;
+    o["can"] = i.can > 0;
+    if (self) o["latest"] = String(updater::info().latest);
     o["rssi"] = i.rssi;
     o["ip"] = IPAddress(ip).toString();
     o["ago"] = ago / 1000;
@@ -433,6 +447,21 @@ void handleLight() {
   if (ok) web.send(200, "text/plain", "ok");
   else web.send(404, "text/plain", "That light isn't responding.");
 }
+// Every stick checks GitHub, then asks on its own screen. Nothing installs without a press there.
+void wantUpdate() {
+  if (updater::info().state == updater::State::Installing || updater::info().state == updater::State::Ready) return;
+  wantUntil = (millis() + 300000) | 1;
+  wantChecked = false;
+}
+void handleUpdateAll() {
+  if (!allowed()) return;
+  bool look = web.hasArg("check");
+  int n;
+  const peers::Peer* p = peers::list(n);
+  for (int k = 0; k < n; k++) peers::send(p[k].i.host, look ? peers::CHECK : peers::UPDATE, 0);
+  if (look) updater::check(); else wantUpdate();
+  web.send(200, "text/plain", "ok");
+}
 void handleConfig() {
   if (!allowed()) return;
   Config n = cfg;
@@ -484,6 +513,7 @@ void handleArm() {
   ota = Ota::Wait;
 #endif
   otaOnline = web.arg("from") == "github";
+  otaRemote = false;
   if (otaOnline && updater::info().state != updater::State::Available) {
     ota = Ota::No;
     web.send(409, "text/plain", "There is no update to install.");
@@ -849,6 +879,7 @@ void setup() {
   web.on("/all", HTTP_GET, []() { web.send_P(200, "text/html", ALL); });
   web.on("/api/lights", HTTP_GET, handleLights);
   web.on("/api/light", HTTP_POST, handleLight);
+  web.on("/api/updateall", HTTP_POST, handleUpdateAll);
   web.on("/api/identify", HTTP_POST, []() {
     if (!allowed()) return;
     if (readStatus().tally == Tally::Live) { web.send(409, "text/plain", "This camera is live, so the light won't flash."); return; }
@@ -904,11 +935,41 @@ void loop() {
       publishCfg();
       redraw = true;
     } else if (what == peers::IDENTIFY && readStatus().tally != Tally::Live) identUntil = millis() + 4000;
+    else if (what == peers::UPDATE) wantUpdate();
+    else if (what == peers::CHECK) updater::check();
   }
 
+  if (wantUntil) {
+    auto u = updater::info().state;
+    if ((int32_t)(millis() - wantUntil) > 0) wantUntil = 0;
+    else if (!wantChecked) { updater::check(); wantChecked = true; }  // does nothing if already checking
+    else if (u == updater::State::Current || u == updater::State::Failed) wantUntil = 0;
+    else if (u == updater::State::Available && ota == Ota::No) {
+      ota = Ota::Wait;
+      otaOnline = otaRemote = true;
+      otaUntil = wantUntil;
+      redraw = true;
+    }
+  }
+  // Only a question that is on the screen can be answered.
+  Tally tNow = readStatus().tally;
+  bool asking = ota == Ota::Wait && tNow != Tally::Live && !(otaRemote && tNow == Tally::Preview);
+#ifdef TEST_APPROVE
+  static uint32_t askAt = 0;
+  if (!asking) askAt = 0;
+  else if (!askAt) askAt = millis() | 1;
+  else if (millis() - askAt > 6000) { ota = Ota::Ok; otaUntil = millis() + 30000; wantUntil = 0; asking = false; }
+#endif
+  bool declined = false;
+  if (asking && M5.BtnB.wasClicked()) {
+    ota = Ota::No;
+    wantUntil = 0;
+    asking = false;
+    redraw = declined = true;
+  }
   if (ota != Ota::No) {
     if ((int32_t)(millis() - otaUntil) > 0) { ota = Ota::No; redraw = true; }
-    else if (ota == Ota::Wait && M5.BtnA.wasPressed()) { ota = Ota::Ok; otaUntil = millis() + 30000; redraw = true; }
+    else if (asking && M5.BtnA.wasPressed()) { ota = Ota::Ok; otaUntil = millis() + 30000; wantUntil = 0; redraw = true; }
   }
   if (identUntil) {
     if ((int32_t)(millis() - identUntil) > 0) identUntil = 0;
@@ -929,7 +990,7 @@ void loop() {
 #endif
 
   // Hold A to choose the camera, then tap A; saves 3 s after the last tap.
-  if (ota == Ota::Wait) {
+  if (asking) {
   } else if (confirming) {
     if (M5.BtnA.wasPressed() && readStatus().tally != Tally::Live) share::approve();
   } else if (selectUntil) {
@@ -948,7 +1009,7 @@ void loop() {
     lastDraw = 0;
   }
   // Tap B: brightness. Hold B 3 s: WiFi setup.
-  if (M5.BtnB.wasClicked()) {
+  if (M5.BtnB.wasClicked() && !declined) {
     cfg.bright = cfg.bright < 100 ? 160 : cfg.bright < 200 ? 255 : 80;
     redraw = true;
     saveCfg();
@@ -1003,7 +1064,8 @@ void loop() {
   if (!booting && (diff || redraw || !lastDraw || millis() - lastDraw > 2000)) {
     prev = s;
     redraw = false;
-    if (ota == Ota::Wait && s.tally != Tally::Live) message("Allow update?", "Press the front", "button to allow", "(30 seconds)");
+    if (ota == Ota::Wait && s.tally != Tally::Live && !(otaRemote && s.tally == Tally::Preview))
+      message("Install update?", otaOnline ? String("Version ") + updater::info().latest : String("From a file"), "Front button: yes", "Side button: not now");
     else if (confirming && s.tally != Tally::Live) showCode("Yes: press the front button");
     else draw(s);
     lastDraw = millis() | 1;
