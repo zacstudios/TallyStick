@@ -15,7 +15,7 @@
 #include "peers.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.6.1"
+#define FW_VERSION "1.6.2"
 #endif
 
 struct Config {
@@ -219,28 +219,52 @@ void beepLoop() {
     digitalWrite(BUZZ_PIN, LOW);
   }
 }
-// Draws attention to a camera going live or a new message. The picture is drawn once and stays put.
-// Only the backlight moves: two gentle dips, then steady at the chosen brightness.
+// Draws attention to a camera going live or a new message: the background colour darkens gently twice.
+// Numbers and text stay at full strength. The colour fades, not the backlight, because the backlights of
+// the Plus (about 11 levels) and the Plus2 (smooth) look very different.
 constexpr uint32_t DIP_MS = 800, PULSE_MS = 2 * DIP_MS;
+constexpr int PULSE_LOW = 115;  // of 255
 uint32_t pulseAt = 0;
-int pulseFrom = 255;
-void startPulse(int from) { pulseAt = stamp(); pulseFrom = from; }
-int shownBright = -1;
-void setBright(int b) {
-  if (b == shownBright) return;
-  shownBright = b;
-  M5.Display.setBrightness(b);
+void startPulse() { pulseAt = stamp(); }
+int pulseLevel() {
+  uint32_t t = pulseAt ? millis() - pulseAt : PULSE_MS;
+  if (t >= PULSE_MS) return 255;
+  return PULSE_LOW + lroundf((255 - PULSE_LOW) * (1 + cosf(2 * PI * t / DIP_MS)) / 2);
 }
-int pulseBright() {
-  uint32_t t = millis() - pulseAt;
-  if (t >= PULSE_MS) return cfg.bright;
-  // Starts at pulseFrom, is full in the middle, and the last rise ends at the chosen brightness.
-  int top = t < DIP_MS / 2 ? pulseFrom : t < PULSE_MS - DIP_MS / 2 ? 255 : cfg.bright;
-  return MIN_BRIGHT + lroundf((top - MIN_BRIGHT) * (1 + cosf(2 * PI * t / DIP_MS)) / 2);
+uint8_t fadeIdx = 0;   // background colour of the picture in cv
+bool fadeOk = false;   // cv holds a picture that may pulse
+uint16_t shownBg = 0;
+uint16_t bgAt(int level) {
+  int r = (fadeIdx >> 5) * 255 / 7, g = (fadeIdx >> 2 & 7) * 255 / 7, b = (fadeIdx & 3) * 85;
+  return lgfx::swap565(r * level / 255, g * level / 255, b * level / 255);
+}
+void pushPlain() { fadeOk = false; cv.pushSprite(0, 0); }
+void pushFrame() {
+  int level = fadeOk ? pulseLevel() : 255;
+  shownBg = bgAt(level);
+  if (level == 255) { cv.pushSprite(0, 0); return; }
+  static uint16_t lut[256], line[240];
+  static bool ready = false;
+  if (!ready) {
+    ready = true;
+    for (int i = 0; i < 256; i++) lut[i] = lgfx::color_convert<lgfx::swap565_t, lgfx::rgb332_t>(i);
+  }
+  uint16_t keep = lut[fadeIdx];
+  lut[fadeIdx] = shownBg;
+  int W = cv.width(), H = cv.height();
+  const uint8_t* px = (const uint8_t*)cv.getBuffer();
+  M5.Display.startWrite();
+  M5.Display.setAddrWindow(0, 0, W, H);
+  for (int y = 0; y < H; y++, px += W) {
+    for (int x = 0; x < W; x++) line[x] = lut[px[x]];
+    M5.Display.writePixels((const lgfx::swap565_t*)line, W);
+  }
+  M5.Display.endWrite();
+  lut[fadeIdx] = keep;
 }
 void pulseLoop() {
   if (!pulseAt) return;
-  setBright(pulseBright());
+  if (fadeOk && bgAt(pulseLevel()) != shownBg) pushFrame();
   if (millis() - pulseAt >= PULSE_MS) pulseAt = 0;
 }
 void watchLive(const Status& s) {
@@ -250,7 +274,7 @@ void watchLive(const Status& s) {
   if (s.tally == Tally::Live && known != Tally::Live) {
     bool flutter = leftAt && millis() - leftAt < 1000;
     if (!flutter) {
-      if (cfg.flash) startPulse(255);
+      if (cfg.flash) startPulse();
       if (cfg.beep && known != Tally::Unknown) startBeep();  // never when switched on during a shot
     }
   } else if (s.tally != Tally::Live && known == Tally::Live) {
@@ -264,7 +288,7 @@ void setNote(uint8_t id, const char* text) {
   note.id = id & 15;
   note.state = text[0] ? peers::SHOWING : peers::NONE;
   note.at = millis();
-  if (text[0]) { if (!pulseAt) startPulse(cfg.bright); } else pulseAt = 0;
+  if (text[0]) { if (!pulseAt) startPulse(); } else pulseAt = 0;
   redraw = true;
 }
 // Draws text as large as fits the box, split between words over up to 4 lines.
@@ -315,7 +339,7 @@ void draw(const Status& s) {
       else { bg = 0x0010; label = "WAITING"; }
   }
   bool showNote = note.state == peers::SHOWING && !selectUntil && !identUntil;
-  setBright(pulseAt ? pulseBright() : !showNote && (cfg.dim || eco) && s.link == Link::Up && s.tally == Tally::Off && !selectUntil && ota == Ota::No ? min<int>(cfg.bright, DIM_LEVEL) : cfg.bright);
+  M5.Display.setBrightness(!showNote && (cfg.dim || eco) && s.link == Link::Up && s.tally == Tally::Off && !selectUntil && ota == Ota::No ? min<int>(cfg.bright, DIM_LEVEL) : cfg.bright);
   if (identUntil && s.tally != Tally::Live) {  // never red or green, so it can't be mistaken for tally
     bg = (millis() / 250) & 1 ? TFT_BLUE : TFT_WHITE;
     fg = bg == TFT_BLUE ? TFT_WHITE : TFT_BLACK;
@@ -324,8 +348,11 @@ void draw(const Status& s) {
   bool sel = selectUntil != 0;
   if (sel) { bg = 0xFD20; fg = TFT_BLACK; label = "SET CAMERA"; }
   int W = cv.width(), H = cv.height();
+  fadeIdx = lgfx::color_convert<lgfx::rgb332_t, lgfx::rgb565_t>(bg);
+  fadeOk = !sel && !(identUntil && s.tally != Tally::Live);
   if (showNote && s.link == Link::Up && s.tally == Tally::Off) {  // standby: the message fills the screen
     cv.fillScreen(TFT_WHITE);
+    fadeIdx = 0xFF;
     cv.setTextColor(TFT_BLACK);
     int foot = H >= 120 ? 18 : 10;
     fitText(note.text, 4, 2, W - 8, H - foot - 4);
@@ -334,7 +361,7 @@ void draw(const Status& s) {
     cv.drawString("Camera " + String(cfg.cam), 4, H - 1);
     cv.setTextDatum(bottom_right);
     cv.drawString(H >= 120 ? "Front button: seen" : "Front: seen", W - 4, H - 1);
-    cv.pushSprite(0, 0);
+    pushFrame();
     setLed(false);
     return;
   }
@@ -352,7 +379,7 @@ void draw(const Status& s) {
     cv.fillRect(0, top, W, strip, TFT_BLACK);
     cv.setTextColor(TFT_WHITE);
     fitText(note.text, 3, top + 1, W - 6, strip - 2);
-    cv.pushSprite(0, 0);
+    pushFrame();
     setLed(cfg.led && s.link == Link::Up && s.tally == Tally::Live);
     return;
   }
@@ -393,7 +420,7 @@ void draw(const Status& s) {
     }
     cv.drawString(low ? "LOW BATTERY " + String(batt.level) + "%" : String(batt.level) + "%", x - 3, H - 2);
   }
-  cv.pushSprite(0, 0);
+  pushFrame();
   setLed(cfg.led && s.link == Link::Up && s.tally == Tally::Live);
 }
 
@@ -404,7 +431,7 @@ void message(const String& a, const String& b, const String& c, const String& d)
   if (cv.height() >= 120) cv.setFont(&fonts::Font2); else cv.setFont(&fonts::Font0);
   int y = 4, st = cv.height() / 4 - 1;
   for (auto& l : {a, b, c, d}) { cv.drawString(l, 4, y); y += st; }
-  cv.pushSprite(0, 0);
+  pushPlain();
 }
 
 // ---------- boot screen ----------
@@ -457,7 +484,7 @@ void bootScreen(int step, const String& detail = "") {
   int bw = W - 16, by = H - (big ? 9 : 6);
   cv.fillRect(8, by, bw, 3, 0x39E7);
   cv.fillRect(8, by, bw * (step + 1) / 4, 3, acc);
-  cv.pushSprite(0, 0);
+  pushPlain();
 }
 
 // ---------- web ----------
@@ -865,7 +892,7 @@ void showCode(const char* hint) {
   cv.setTextSize(H >= 120 ? 1.2f : 0.8f);
   cv.drawString(c, W / 2, H * 0.5);
   cv.setTextSize(1);
-  cv.pushSprite(0, 0);
+  pushPlain();
 }
 
 // Setup mode: scan the QR code and the page opens by itself. Ends in a restart.
@@ -902,7 +929,7 @@ void runPortal(const String& ap) {
   }
   cv.fillRect(cv.width() - q - 6, 2, q + 4, q + 4, TFT_WHITE);
   cv.qrcode("WIFI:T:WPA;S:" + ap + ";P:" + pass + ";;", cv.width() - q - 4, 4, q);
-  cv.pushSprite(0, 0);
+  pushPlain();
 
   // Also look for a stick that is sharing its WiFi, unless a phone is using this one.
   uint32_t idle = millis(), hopAt = 0, burst = millis();
@@ -1033,7 +1060,7 @@ void setup() {
   cfg.eco = prefs.getUChar("eco", 1);
   if (prefs.isKey("name")) prefs.getString("name", cfg.name, sizeof(cfg.name));
   if (cfg.flip) M5.Display.setRotation(3);
-  setBright(cfg.bright);
+  M5.Display.setBrightness(cfg.bright);
 
   bool portal = prefs.getBool("portal", false);
   if (portal) prefs.putBool("portal", false);
